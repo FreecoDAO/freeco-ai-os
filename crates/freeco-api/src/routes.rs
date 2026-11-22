@@ -6630,14 +6630,37 @@ pub async fn add_mcp_server(
 
     let config_path = state.kernel.config.home_dir.join("config.toml");
     match persist_mcp_server(&config_path, name, toml::Value::Table(entry)) {
-        Ok(()) => (
-            StatusCode::OK,
-            Json(serde_json::json!({
-                "status": "ok",
-                "restart_required": true,
-                "message": format!("Connected '{name}'. Restart FreEco.ai to activate its tools.")
-            })),
-        ),
+        Ok(()) => {
+            // Apply immediately: the kernel diffs its connected servers
+            // against the new effective list, connects this one, and
+            // refreshes the tool cache — no restart. Without the handle
+            // (tests) the reload is skipped and the response says so.
+            let (applied, message) = if state.kernel.self_handle_upgraded() {
+                match state.kernel.reload_extension_mcps().await {
+                    Ok(n) => (
+                        true,
+                        format!("Connected '{name}', {n} new connection(s), tools live."),
+                    ),
+                    Err(e) => (
+                        false,
+                        format!("Saved '{name}' but the instant connection failed: {e}"),
+                    ),
+                }
+            } else {
+                (
+                    false,
+                    format!("Saved '{name}'. Tools activate on the next reload or restart."),
+                )
+            };
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "status": "ok",
+                    "applied": applied,
+                    "message": message
+                })),
+            )
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": format!("could not save: {e}")})),
@@ -6652,10 +6675,18 @@ pub async fn remove_mcp_server(
 ) -> impl IntoResponse {
     let config_path = state.kernel.config.home_dir.join("config.toml");
     match delete_mcp_server(&config_path, &name) {
-        Ok(true) => (
-            StatusCode::OK,
-            Json(serde_json::json!({"status": "ok", "restart_required": true})),
-        ),
+        Ok(true) => {
+            // Drop the connection right away and rebuild the tool cache
+            // (reload_extension_mcps diffs the effective list, whose
+            // sources no longer include this server).
+            let applied = if state.kernel.self_handle_upgraded() {
+                let _ = state.kernel.reload_extension_mcps().await;
+                true
+            } else {
+                false
+            };
+            Json(serde_json::json!({"status": "ok", "applied": applied})).into_response()
+        }
         Ok(false) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "no such server"})),

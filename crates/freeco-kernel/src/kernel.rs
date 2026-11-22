@@ -6088,6 +6088,12 @@ impl FreecoKernel {
         let _ = self.self_handle.set(Arc::downgrade(self));
     }
 
+    /// Whether the kernel holds its own handle (set by `set_self_handle`
+    /// during boot), i.e. spawned work like the MCP reload can reach it.
+    pub fn self_handle_upgraded(&self) -> bool {
+        self.self_handle.get().and_then(|w| w.upgrade()).is_some()
+    }
+
     // ─── Agent Binding management ──────────────────────────────────────
 
     /// List all agent bindings.
@@ -6166,23 +6172,25 @@ impl FreecoKernel {
                 // the task awaits the reload there. Without a handle (a
                 // unit-test kernel) this logs the intent only.
                 HotAction::ReloadMcpServers => {
-                    let restarted = self.self_handle.get().and_then(|w| w.upgrade()).map(
-                        |kernel| {
-                            tokio::spawn(async move {
-                                match kernel.reload_extension_mcps().await {
-                                    Ok(n) => {
-                                        info!(
+                    let restarted =
+                        self.self_handle
+                            .get()
+                            .and_then(|w| w.upgrade())
+                            .map(|kernel| {
+                                tokio::spawn(async move {
+                                    match kernel.reload_extension_mcps().await {
+                                        Ok(n) => {
+                                            info!(
                                             "Hot-reload: MCP servers applied, {} new connection(s)",
                                             n
                                         )
+                                        }
+                                        Err(e) => {
+                                            warn!("Hot-reload: MCP server reload failed: {e}")
+                                        }
                                     }
-                                    Err(e) => {
-                                        warn!("Hot-reload: MCP server reload failed: {e}")
-                                    }
-                                }
-                            })
-                        },
-                    );
+                                })
+                            });
                     if restarted.is_none() {
                         info!("Hot-reload: MCP servers changed; no kernel handle, apply skipped");
                     }
