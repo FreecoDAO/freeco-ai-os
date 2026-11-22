@@ -6810,11 +6810,26 @@ pub async fn list_mcp_servers(State(state): State<Arc<AppState>>) -> impl IntoRe
                     })
                 }
             };
+            // Secrets stay out of the API: `env` entries are `KEY=value`
+            // pairs whose values are vault/env material, and `headers` can
+            // carry bearer tokens. Report only the variable NAMES.
+            let env_names: Vec<String> = s
+                .env
+                .iter()
+                .map(|e| e.split('=').next().unwrap_or(e).to_string())
+                .collect();
+            let header_names: Vec<String> = s
+                .headers
+                .iter()
+                .map(|h| h.split(':').next().unwrap_or(h).trim().to_string())
+                .collect();
             serde_json::json!({
                 "name": s.name,
                 "transport": transport,
                 "timeout_secs": s.timeout_secs,
-                "env": s.env,
+                "env_names": env_names,
+                "header_names": header_names,
+                "headers_vaulted": !s.headers.is_empty(),
             })
         })
         .collect();
