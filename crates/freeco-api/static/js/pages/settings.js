@@ -385,13 +385,54 @@ function settingsPage() {
 
     removeMcpServer(name) {
       var self = this;
-      FreecoToast.confirm('Remove server', 'Disconnect MCP server "' + name + '"? Takes effect after a restart.', async function() {
+      FreecoToast.confirm('Remove server', 'Disconnect MCP server "' + name + '"? Applies immediately.', async function() {
         try {
           await FreecoAPI.del('/api/mcp/servers/' + encodeURIComponent(name));
-          self.mcpMsg = 'Removed "' + name + '". Restart to apply.';
+          self.mcpMsg = 'Removed "' + name + '". Its tools are disconnected.';
+          self.mcpSelected = null;
           await self.loadMcpServers();
         } catch (e) { FreecoToast.error(e.message || 'Could not remove'); }
       });
+    },
+
+    openMcpServer(name) {
+      this.mcpSelected = this.mcpServers.find(function (s) { return s.name === name; }) || null;
+    },
+    closeMcpServer() {
+      this.mcpSelected = null;
+    },
+    // Test/reconnect a server immediately ("Test connection"): the route
+    // reconnects that one server in place and reports the result.
+    async testMcpServer(name) {
+      try {
+        var r = await FreecoAPI.post('/api/integrations/' + encodeURIComponent(name) + '/reconnect', {});
+        FreecoToast.success('Connected: ' + (r.message || name));
+        await this.loadMcpServers();
+      } catch (e) { FreecoToast.error('Test failed: ' + (e.message || e)); }
+    },
+    openMcpTool(name) {
+      var all = (this.mcpServers || []).reduce(function (acc, s) { return acc.concat(s.tools || []); }, []);
+      this.mcpSelectedTool = all.find(function (t) { return t.name === name; }) || { name: name };
+    },
+    closeMcpTool() {
+      this.mcpSelectedTool = null;
+    },
+    mcpFilteredTools() {
+      var f = (this.mcpToolFilter || '').toLowerCase().trim();
+      var all = (this.mcpServers || []).reduce(function (acc, s) { return acc.concat(s.tools || []); }, []);
+      if (!f) return all;
+      return all.filter(function (t) {
+        return (t.name + ' ' + (t.description || '')).toLowerCase().indexOf(f) >= 0;
+      });
+    },
+    async loadMcpServices() {
+      // Local services status: read-only, keeps local Speaches visible next
+      // to the MCP servers (it is [media], not MCP) alongside the bundled
+      // hands (accounting) and the graphify container when configured.
+      try {
+        var r = await FreecoAPI.get('/api/services/status');
+        this.mcpServices = r.services || [];
+      } catch (e) { this.mcpServices = []; }
     },
 
     // One-click model policy: everyday work on a free local Gemma, hard tasks
