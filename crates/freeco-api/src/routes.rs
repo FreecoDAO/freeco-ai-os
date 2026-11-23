@@ -6668,6 +6668,39 @@ pub async fn add_mcp_server(
     }
 }
 
+/// GET /api/services/status — the local-services block of the MCP page
+/// (ORDER 8 item 3). Read-only; no keys, no connection strings with
+/// credentials. Speaches is [media], not MCP, and stays local-only: the
+/// page reports what is configured, never a cloud fallback.
+pub async fn services_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let mut services: Vec<serde_json::Value> = Vec::new();
+    {
+        let media = &state.kernel.config.media;
+        services.push(serde_json::json!({
+            "name": "speaches",
+            "role": "local STT/TTS ([media], not MCP)",
+            "stt_url": media.audio_base_url.clone().unwrap_or_default(),
+            "tts_url": media.tts_openai_base_url.clone().unwrap_or_default(),
+            "local_only": media.local_only_effective(),
+            "configured": media.audio_base_url.is_some() || media.tts_openai_base_url.is_some(),
+        }));
+    }
+    // Bundled hands (accounting, graphify, ...) keep their own page: their
+    // statuses are served by GET /api/hands with the per-hand state, and
+    // duplicating them here would mean a second probe loop. The page's
+    // services block links there instead; speaches is the piece that had no
+    // endpoint at all.
+    services.push(serde_json::json!({
+        "name": "bundled-hands",
+        "role": "accounting, graphify and the other hands",
+        "see": "/api/hands",
+    }));
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "services": services })),
+    )
+}
+
 /// DELETE /api/mcp/servers/{name} — remove a configured MCP server.
 pub async fn remove_mcp_server(
     State(state): State<Arc<AppState>>,
