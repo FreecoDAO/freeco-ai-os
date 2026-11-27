@@ -441,16 +441,23 @@ fn check_html_injection(expr: &str, compact: &str) -> Option<String> {
     // `.innerHTML+=` (the `=` of `+=` follows a `+`, which the compacted form
     // still matches as `innerhtml+=`), and object-literal/`Object.assign`
     // forms that name the property.
-    for p in [
-        "innerhtml=",
-        "outerhtml=",
-        "'innerhtml':",
-        "\"innerhtml\":",
-        "'outerhtml':",
-        "\"outerhtml\":",
-    ] {
-        if lower_compact.contains(p) {
-            return Some("assigns HTML (`innerHTML`/`outerHTML`), which can run code".into());
+    for sink in ["innerhtml", "outerhtml"] {
+        for (i, _) in lower_compact.match_indices(sink) {
+            let after = &lower_compact[i + sink.len()..];
+            // A write is `=` or `+=` after the property name. `==` (and
+            // `===`) are comparisons — reading the sink is fine — and
+            // `.length`/`.` are reads too.
+            // `=` not followed by another `=` is an assignment; `+=` too.
+            // `innerHTML':`/`innerHTML":` are object-literal keys
+            // (`Object.assign(el,{innerHTML:x})`, `{'innerHTML': x}`).
+            let is_write = (after.starts_with('=') && !after.starts_with("=="))
+                || after.starts_with("+=")
+                || after.starts_with("':")
+                || after.starts_with("\":")
+                || after.starts_with(':');
+            if is_write {
+                return Some("assigns HTML (`innerHTML`/`outerHTML`), which can run code".into());
+            }
         }
     }
     for p in ["setattribute('on", "setattribute(\"on", "setattribute(`on"] {

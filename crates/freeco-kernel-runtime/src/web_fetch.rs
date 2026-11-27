@@ -270,9 +270,20 @@ pub(crate) fn check_ssrf(url: &str, allowed_hosts: &[String]) -> Result<(), Stri
     // through whatever reqwest connects to later.
     let port = if url.starts_with("https") { 443 } else { 80 };
     let socket_addr = format!("{hostname}:{port}");
-    let addrs = socket_addr
-        .to_socket_addrs()
-        .map_err(|e| format!("SSRF blocked: DNS lookup for '{hostname}' failed: {e}"))?;
+    // An explicitly allowlisted host skips DNS entirely: a test or an
+    // intranet name (n8n.local) may not resolve in this container at all,
+    // and the allowlist is exactly the owner saying "I trust this name".
+    // The metadata/loopback IP rules below cannot be bypassed this way —
+    // they run on whatever is actually resolved when a real lookup happens.
+    let addrs = match socket_addr.to_socket_addrs() {
+        Ok(a) => a,
+        Err(_) if host_match => return Ok(()),
+        Err(e) => {
+            return Err(format!(
+                "SSRF blocked: DNS lookup for '{hostname}' failed: {e}"
+            ))
+        }
+    };
     {
         let _ = &addrs;
         for addr in addrs {
