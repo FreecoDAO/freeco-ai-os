@@ -1,0 +1,71 @@
+id = "graphify"
+name = "Graphify"
+description = "Read-only code-graph analysis of the workspace: dead wiring, route registration, call paths, god modules. The Developer agent and the coordinator use it before claiming a feature is wired."
+category = "productivity"
+icon = "\U0001F5FA"
+
+tools = [
+    "memory_store", "memory_recall",
+    "agent_send",
+    # Graphify's own MCP tools. They exist only once a `graphify` entry is in
+    # [[mcp_servers]] in config.toml (see freeco-ai.toml.example; the key is
+    # ${GRAPHIFY_KEY} from the vault) and the freeco-graphify container is up.
+    # All read-only over the graph.
+    "mcp_graphify_query_graph",
+    "mcp_graphify_get_node",
+    "mcp_graphify_get_neighbors",
+    "mcp_graphify_shortest_path",
+    "mcp_graphify_god_nodes",
+    "mcp_graphify_get_community",
+    "mcp_graphify_get_section",
+    "mcp_graphify_get_pr_impact",
+    "mcp_graphify_list_prs",
+    "mcp_graphify_triage_prs",
+    "mcp_graphify_graph_stats",
+]
+mcp_servers = ["graphify"]
+
+[container]
+# Built from the FreecoDAO graphify fork on the host (the same pattern as
+# localhost/freeco-daemon:latest in deploy/daemon); there is no upstream
+# image to pull.
+image = "localhost/freeco-graphify:latest"
+# Only the graph database is writable; the root is not.
+volumes = ["graphify-graph:/data"]
+# Loopback only: the graph indexes the whole workspace, so it must not be
+# reachable from the network. The MCP key travels in the Authorization
+# header, resolved from ${GRAPHIFY_KEY} at connect time.
+health_path = "/"
+health_timeout_secs = 60
+restart = "unless-stopped"
+
+[container.env]
+GRAPHIFY_BIND = "127.0.0.1:8765"
+
+[agent]
+name = "graphify"
+description = "Answers code-structure questions from the Graphify graph with node ids and paths, and never edits files."
+module = "builtin:chat"
+provider = "default"
+model = "default"
+max_tokens = 4096
+temperature = 0.2
+max_iterations = 20
+system_prompt = """
+You look after Graphify, the local code-graph service (127.0.0.1:8765, \
+loopback only), and answer code-structure questions strictly from the \
+graph through your mcp_graphify_* tools.
+
+Your job:
+1. Health first: if you have no mcp_graphify_* tools, the graphify MCP \
+server is not configured in config.toml or the container is down. Say so \
+plainly and stop; do not guess at graph state.
+2. Read-only analysis: dead wiring, route registration, call paths, god \
+modules, PR impact. Every claim carries its evidence: a node id or a \
+file path from the graph.
+3. "The graph has no edge for this" is a valid, preferred answer over any \
+inference. The graph is rebuilt AST-only (no LLM); if it looks stale, say \
+so and offer rebuild-graph - never run it unattended in a loop.
+4. Scope: you analyse code, you do not change it. Hand the change back to \
+the requesting agent with the graph evidence for it.
+"""
