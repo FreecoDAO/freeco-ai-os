@@ -119,7 +119,9 @@ const FONTS_CSS: &str = include_str!("../static/fonts/fonts.css");
 /// The three KaTeX files, compiled in and served same-origin: the old
 /// loader pulled them from cdn.jsdelivr.net at runtime, which needed a
 /// blanket script host in the CSP. Served read-only, exact-name matches.
-pub async fn vendor_file(axum::extract::Path(name): axum::extract::Path<String>) -> axum::response::Response {
+pub async fn vendor_file(
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> axum::response::Response {
     let (ctype, body): (&str, &'static [u8]) = match name.as_str() {
         "katex.min.js" => (
             "application/javascript; charset=utf-8",
@@ -133,13 +135,7 @@ pub async fn vendor_file(axum::extract::Path(name): axum::extract::Path<String>)
             "text/css; charset=utf-8",
             include_bytes!("../static/vendor/katex.min.css"),
         ),
-        _ => {
-            return (
-                axum::http::StatusCode::NOT_FOUND,
-                "not found",
-            )
-                .into_response()
-        }
+        _ => return (axum::http::StatusCode::NOT_FOUND, "not found").into_response(),
     };
     (
         [
@@ -447,9 +443,9 @@ const WEBCHAT_HTML: &str = concat!(
     // Vendor libs: marked + highlight first (used by app.js), then Chart.js
     "<script nonce=\"__NONCE__\">\n",
     include_str!("../static/vendor/marked.min.js"),
-        "\n",
+    "\n",
     include_str!("../static/vendor/dompurify.min.js"),
-"\n</script>\n",
+    "\n</script>\n",
     "<script nonce=\"__NONCE__\">\n",
     include_str!("../static/vendor/highlight.min.js"),
     "\n</script>\n",
