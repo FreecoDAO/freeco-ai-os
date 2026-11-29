@@ -6544,7 +6544,7 @@ pub async fn hand_instance_browser(
 
 /// POST /api/mcp/servers — connect an MCP server (persist to config.toml).
 /// Body: `{ "name", "transport": { "type": "http"|"sse"|"stdio", "url"?, "command"?, "args"? }, "headers"?, "env"?, "timeout_secs"? }`.
-/// Applies on restart (MCP connections are established at boot).
+/// Saved to config.toml and connected immediately (no restart).
 pub async fn add_mcp_server(
     State(state): State<Arc<AppState>>,
     Json(req): Json<serde_json::Value>,
@@ -6629,7 +6629,11 @@ pub async fn add_mcp_server(
     }
 
     let config_path = state.kernel.config.home_dir.join("config.toml");
-    match persist_mcp_server(&config_path, name, toml::Value::Table(entry)) {
+    // The persist error is a non-Send Box<dyn Error>: turn it into a String
+    // before any .await, or the handler future is not Send.
+    let saved = persist_mcp_server(&config_path, name, toml::Value::Table(entry))
+        .map_err(|e| e.to_string());
+    match saved {
         Ok(()) => {
             // Apply immediately: the kernel diffs its connected servers
             // against the new effective list, connects this one, and
@@ -6707,7 +6711,9 @@ pub async fn remove_mcp_server(
     axum::extract::Path(name): axum::extract::Path<String>,
 ) -> impl IntoResponse {
     let config_path = state.kernel.config.home_dir.join("config.toml");
-    match delete_mcp_server(&config_path, &name) {
+    // As in add_mcp_server: no non-Send error may live across the .await.
+    let deleted = delete_mcp_server(&config_path, &name).map_err(|e| e.to_string());
+    match deleted {
         Ok(true) => {
             // Drop the connection right away and rebuild the tool cache
             // (reload_extension_mcps diffs the effective list, whose
@@ -6723,11 +6729,13 @@ pub async fn remove_mcp_server(
         Ok(false) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "no such server"})),
-        ),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": format!("could not delete: {e}")})),
-        ),
+        )
+            .into_response(),
     }
 }
 
