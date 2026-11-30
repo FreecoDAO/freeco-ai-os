@@ -30,6 +30,7 @@ mcp_servers = ["graphify"]
 # localhost/freeco-daemon:latest in deploy/daemon); there is no upstream
 # image to pull.
 image = "localhost/freeco-graphify:latest"
+ports = ["8765:8765"]
 # Only the graph database is writable; the root is not.
 volumes = ["graphify-graph:/data"]
 # Loopback only: the graph indexes the whole workspace, so it must not be

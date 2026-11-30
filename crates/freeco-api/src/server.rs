@@ -600,12 +600,6 @@ pub async fn build_router(
             "/api/mcp/servers/{name}",
             axum::routing::delete(routes::remove_mcp_server),
         )
-        // Local services for the MCP page: speaches ([media], local-only)
-        // and a pointer to the hands status. Read-only.
-        .route(
-            "/api/services/status",
-            axum::routing::get(routes::services_status),
-        )
         // Audit endpoints
         .route(
             "/api/audit/recent",
