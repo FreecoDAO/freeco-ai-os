@@ -426,12 +426,19 @@ function settingsPage() {
       });
     },
     async loadMcpServices() {
-      // Local services status: read-only, keeps local Speaches visible next
-      // to the MCP servers (it is [media], not MCP) alongside the bundled
-      // hands (accounting) and the graphify container when configured.
+      // Local services: the bundled hands (accounting, graphify, voice, ...)
+      // from /api/hands. speaches is [media], not a hand, so it has no row.
       try {
-        var r = await FreecoAPI.get('/api/services/status');
-        this.mcpServices = r.services || [];
+        var r = await FreecoAPI.get('/api/hands');
+        this.mcpServices = (r.hands || []).map(function (h) {
+          var c = h.container || {};
+          return {
+            name: h.name || h.id,
+            role: h.description || '',
+            installed: !!h.installed,
+            health_path: c.health_path || ''
+          };
+        });
       } catch (e) { this.mcpServices = []; }
     },
 
