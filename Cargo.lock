@@ -1086,9 +1086,9 @@ dependencies = [
 
 [[package]]
 name = "cookie"
-version = "0.18.1"
+version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ddef33a339a91ea89fb53151bd0a4689cfce27055c291dfa69945475d22c747"
+checksum = "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"
 dependencies = [
  "time",
  "version_check",
@@ -1490,7 +1490,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -2220,16 +2220,16 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "form_urlencoded"
-version = "1.2.2"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
 ]
 
 [[package]]
 name = "freeco-agent-ceo"
-version = "0.9.8"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "freeco-agent-core",
@@ -2245,7 +2245,7 @@ dependencies = [
 
 [[package]]
 name = "freeco-agent-core"
-version = "0.9.8"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "freeco-types",
@@ -2261,7 +2261,7 @@ dependencies = [
 
 [[package]]
 name = "freeco-agent-secretary"
-version = "0.9.8"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "freeco-agent-core",
@@ -2276,7 +2276,7 @@ dependencies = [
 
 [[package]]
 name = "freeco-agent-shopping"
-version = "0.9.8"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "freeco-agent-core",
@@ -2291,7 +2291,7 @@ dependencies = [
 
 [[package]]
 name = "freeco-ai-cli"
-version = "0.9.8"
+version = "0.10.0"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2320,7 +2320,7 @@ dependencies = [
 
 [[package]]
 name = "freeco-api"
-version = "0.9.8"
+version = "0.10.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -2368,7 +2368,7 @@ dependencies = [
 
 [[package]]
 name = "freeco-channels"
-version = "0.9.8"
+version = "0.10.0"
 dependencies = [
  "aes",
  "async-trait",
@@ -2407,7 +2407,7 @@ dependencies = [
 
 [[package]]
 name = "freeco-datagateway"
-version = "0.9.8"
+version = "0.10.0"
 dependencies = [
  "chrono",
  "rand 0.9.5",
@@ -2422,7 +2422,7 @@ dependencies = [
 
 [[package]]
 name = "freeco-desktop"
-version = "0.9.8"
+version = "0.10.0"
 dependencies = [
  "axum",
  "freeco-api",
@@ -2448,7 +2448,7 @@ dependencies = [
 
 [[package]]
 name = "freeco-extensions"
-version = "0.9.8"
+version = "0.10.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -2476,7 +2476,7 @@ dependencies = [
 
 [[package]]
 name = "freeco-hands"
-version = "0.9.8"
+version = "0.10.0"
 dependencies = [
  "chrono",
  "dashmap",
@@ -2498,7 +2498,7 @@ dependencies = [
 
 [[package]]
 name = "freeco-kernel"
-version = "0.9.8"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2544,7 +2544,7 @@ dependencies = [
 
 [[package]]
 name = "freeco-kernel-runtime"
-version = "0.9.8"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2582,7 +2582,7 @@ dependencies = [
 
 [[package]]
 name = "freeco-memory"
-version = "0.9.8"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2602,7 +2602,7 @@ dependencies = [
 
 [[package]]
 name = "freeco-migrate"
-version = "0.9.8"
+version = "0.10.0"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -2621,7 +2621,7 @@ dependencies = [
 
 [[package]]
 name = "freeco-skills"
-version = "0.9.8"
+version = "0.10.0"
 dependencies = [
  "chrono",
  "ed25519-dalek",
@@ -2646,7 +2646,7 @@ dependencies = [
 
 [[package]]
 name = "freeco-tool-gateway"
-version = "0.9.8"
+version = "0.10.0"
 dependencies = [
  "base64 0.22.1",
  "mockito",
@@ -2661,7 +2661,7 @@ dependencies = [
 
 [[package]]
 name = "freeco-types"
-version = "0.9.8"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "bitflags 2.13.1",
@@ -2681,7 +2681,7 @@ dependencies = [
 
 [[package]]
 name = "freeco-wire"
-version = "0.9.8"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -8335,9 +8335,9 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "url"
-version = "2.5.8"
+version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
 dependencies = [
  "form_urlencoded",
  "idna",
@@ -9804,7 +9804,7 @@ checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
 
 [[package]]
 name = "xtask"
-version = "0.9.8"
+version = "0.10.0"
 
 [[package]]
 name = "yoke"
