@@ -902,17 +902,14 @@ mod tests {
             expr: "0 */4 * * *".into(),
             tz: None,
         };
-        let now = Utc::now();
+        // A fixed clock away from any boundary: with the real clock, a run a
+        // few seconds before a 4-hourly :00 made the next run genuinely
+        // seconds away, and the old "at least a minute" check failed in CI.
+        use chrono::TimeZone;
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 9, 7, 30).unwrap();
         let next = compute_next_run_after(&schedule, now);
-        // Must be strictly after `now` and at least ~1 hour away
-        // (the closest 4-hourly boundary is at least minutes away).
         assert!(next > now, "next_run should be strictly after now");
-        let diff = next - now;
-        assert!(
-            diff.num_minutes() >= 1,
-            "Expected next_run at least 1 min away, got {} seconds",
-            diff.num_seconds()
-        );
+        assert_eq!((next.hour(), next.minute(), next.second()), (12, 0, 0));
     }
 
     #[test]
