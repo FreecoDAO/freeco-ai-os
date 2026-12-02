@@ -1856,7 +1856,7 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "media_transcribe".to_string(),
-            description: "Transcribe audio to text using speech-to-text. Auto-selects the best available provider (Groq Whisper or OpenAI Whisper). Returns the transcript.".to_string(),
+            description: "Transcribe audio to text using speech-to-text. With [media].local_only, uses the local Speaches service only (never a cloud fallback); otherwise the configured provider. Returns the transcript.".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -2058,7 +2058,7 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "speech_to_text".to_string(),
-            description: "Transcribe audio to text using speech-to-text. Uses the local speech service when [media].local_only is on (never a cloud fallback), otherwise Groq Whisper or OpenAI Whisper. Supported formats: mp3, wav, ogg, flac, m4a, webm.".to_string(),
+            description: "Transcribe audio to text using speech-to-text. Uses the local speech service when [media].local_only is on (never a cloud fallback), otherwise the configured provider (never a cloud fallback when local_only is on). Supported formats: mp3, wav, ogg, flac, m4a, webm.".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
