@@ -6183,12 +6183,12 @@ args = ["-y", "@modelcontextprotocol/server-filesystem", "/path"]</pre>
             </div>
 
             <!-- Voice AI + MCP tool servers -->
-            <div class="card mb-4" x-init="loadMcpServers()">
+            <div class="card mb-4" x-init="loadMcpServers(); loadMcpServices()">
               <div class="card-header">Voice AI &amp; tool servers (MCP)</div>
               <p class="text-xs text-dim" style="margin:6px 0 12px">
                 Connect external tool servers over MCP. <strong>dograh</strong> gives Freeco and your agents
                 real-time voice (calls, TTS/STT, voice-campaign workflows) for sales, marketing and outreach —
-                run it locally with Docker, then connect it here. Tools activate after a restart.
+                run it locally with Docker, then connect it here. Tools connect and disconnect live; no restart needed.
               </p>
 
               <div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-bottom:10px">
@@ -6217,19 +6217,72 @@ args = ["-y", "@modelcontextprotocol/server-filesystem", "/path"]</pre>
                 <p class="text-xs text-dim" style="margin-top:6px">Examples: <strong>uvx kroger-mcp</strong> (organic/vegan shopping), or a <strong>twenty</strong> CRM / <strong>akaunting</strong> / <strong>graphify</strong> MCP wrapper URL.</p>
               </details>
 
-              <div x-show="mcpServers.length" class="text-xs text-dim mb-1">Connected servers</div>
+              <div x-show="mcpServers.length" class="text-xs text-dim mb-1">Connected servers (click a row for details)</div>
               <table class="data-table" x-show="mcpServers.length" style="width:100%">
                 <tbody>
                   <template x-for="s in mcpServers" :key="s.name">
-                    <tr>
+                    <tr style="cursor:pointer" @click="openMcpServer(s.name)">
                       <td><strong x-text="s.name"></strong></td>
                       <td class="text-xs text-dim" x-text="(s.transport && (s.transport.url || s.transport.command)) || ''"></td>
-                      <td class="text-xs" :style="s.connected ? 'color:var(--success)' : 'color:var(--text-dim)'" x-text="s.connected ? (s.tool_count + ' tools') : 'connects on restart'"></td>
-                      <td style="text-align:right"><button class="btn btn-ghost btn-sm" style="color:var(--error)" @click="removeMcpServer(s.name)">Remove</button></td>
+                      <td class="text-xs" :style="s.connected ? 'color:var(--success)' : 'color:var(--error)'" x-text="s.connected ? (s.tool_count + ' tools') : 'not connected'"></td>
+                      <td style="text-align:right"><button class="btn btn-ghost btn-sm" @click.stop="testMcpServer(s.name)">Test</button> <button class="btn btn-ghost btn-sm" style="color:var(--error)" @click.stop="removeMcpServer(s.name)">Remove</button></td>
                     </tr>
                   </template>
                 </tbody>
               </table>
+
+              <!-- Server detail panel: one at a time, opened by clicking a row. -->
+              <template x-if="mcpSelected">
+                <div class="card" style="margin-top:12px">
+                  <div class="card-header" style="display:flex;justify-content:space-between;align-items:center">
+                    <span x-text="'Server: ' + mcpSelected.name"></span>
+                    <button class="btn btn-ghost btn-sm" @click="closeMcpServer()" aria-label="Close server details">Close</button>
+                  </div>
+                  <div style="padding:10px 14px" class="text-xs">
+                    <div class="mb-1"><span class="text-dim">Address: </span><span x-text="(mcpSelected.transport && (mcpSelected.transport.url || mcpSelected.transport.command)) || 'stdio'"></span></div>
+                    <div class="mb-1"><span class="text-dim">Status: </span><span x-text="mcpSelected.connected ? 'connected' : 'not connected'"></span>
+                      <span x-show="mcpSelected.last_error" class="text-dim" x-text="' — last error: ' + mcpSelected.last_error"></span></div>
+                    <div class="mb-1"><span class="text-dim">Timeout (s): </span><span x-text="mcpSelected.timeout_secs"></span></div>
+                    <div class="mb-1"><span class="text-dim">Env vars: </span><span x-text="(mcpSelected.env_names && mcpSelected.env_names.length) ? mcpSelected.env_names.join(', ') : 'none'"></span></div>
+                    <div class="mb-1"><span class="text-dim">Headers: </span><span x-text="(mcpSelected.header_names && mcpSelected.header_names.length) ? (mcpSelected.header_names.join(', ') + (mcpSelected.headers_vaulted ? ' (value from the vault)' : '')) : 'none'"></span></div>
+                    <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+                      <button class="btn btn-sm" @click="testMcpServer(mcpSelected.name)">Test connection / reconnect</button>
+                    </div>
+                  </div>
+                </div>
+              </template>
+
+              <!-- Tool detail panel. -->
+              <template x-if="mcpSelectedTool">
+                <div class="card" style="margin-top:12px">
+                  <div class="card-header" style="display:flex;justify-content:space-between;align-items:center">
+                    <span x-text="'Tool: ' + mcpSelectedTool.name"></span>
+                    <button class="btn btn-ghost btn-sm" @click="closeMcpTool()" aria-label="Close tool details">Close</button>
+                  </div>
+                  <div style="padding:10px 14px" class="text-xs">
+                    <div class="mb-1"><span class="text-dim">Description: </span><span x-text="mcpSelectedTool.description || 'none'"></span></div>
+                    <div class="mb-1"><span class="text-dim">Input schema: </span><span x-text="mcpSelectedTool.input_schema ? JSON.stringify(mcpSelectedTool.input_schema) : 'none'"></span></div>
+                  </div>
+                </div>
+              </template>
+            </div>
+
+            <!-- Local services (Speaches is [media], not MCP; hands are tracked separately). -->
+            <div class="card mb-4">
+              <div class="card-header">Local services</div>
+              <p class="text-xs text-dim" style="margin:6px 0 10px">The bundled service hands (accounting, graphify, voice and the rest) and whether each is installed. speaches is [media], not a hand, so it is not listed here.</p>
+              <table class="data-table" x-show="mcpServices.length" style="width:100%">
+                <tbody>
+                  <template x-for="sv in mcpServices" :key="sv.name + String(sv.role)">
+                    <tr>
+                      <td><strong x-text="sv.name"></strong></td>
+                      <td class="text-xs text-dim" x-text="sv.role || ''"></td>
+                      <td class="text-xs" x-text="sv.installed ? 'installed' : 'not installed'"></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+              <p class="text-xs text-dim" x-show="!mcpServices.length" style="margin:0">No local services reported yet.</p>
             </div>
 
             <div class="search-input mb-4">

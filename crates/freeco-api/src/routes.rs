@@ -6544,7 +6544,7 @@ pub async fn hand_instance_browser(
 
 /// POST /api/mcp/servers — connect an MCP server (persist to config.toml).
 /// Body: `{ "name", "transport": { "type": "http"|"sse"|"stdio", "url"?, "command"?, "args"? }, "headers"?, "env"?, "timeout_secs"? }`.
-/// Applies on restart (MCP connections are established at boot).
+/// Saved to config.toml and connected immediately (no restart).
 pub async fn add_mcp_server(
     State(state): State<Arc<AppState>>,
     Json(req): Json<serde_json::Value>,
@@ -6629,15 +6629,42 @@ pub async fn add_mcp_server(
     }
 
     let config_path = state.kernel.config.home_dir.join("config.toml");
-    match persist_mcp_server(&config_path, name, toml::Value::Table(entry)) {
-        Ok(()) => (
-            StatusCode::OK,
-            Json(serde_json::json!({
-                "status": "ok",
-                "restart_required": true,
-                "message": format!("Connected '{name}'. Restart FreEco.ai to activate its tools.")
-            })),
-        ),
+    // The persist error is a non-Send Box<dyn Error>: turn it into a String
+    // before any .await, or the handler future is not Send.
+    let saved = persist_mcp_server(&config_path, name, toml::Value::Table(entry))
+        .map_err(|e| e.to_string());
+    match saved {
+        Ok(()) => {
+            // Apply immediately: the kernel diffs its connected servers
+            // against the new effective list, connects this one, and
+            // refreshes the tool cache — no restart. Without the handle
+            // (tests) the reload is skipped and the response says so.
+            let (applied, message) = if state.kernel.self_handle_upgraded() {
+                match state.kernel.reload_extension_mcps().await {
+                    Ok(n) => (
+                        true,
+                        format!("Connected '{name}', {n} new connection(s), tools live."),
+                    ),
+                    Err(e) => (
+                        false,
+                        format!("Saved '{name}' but the instant connection failed: {e}"),
+                    ),
+                }
+            } else {
+                (
+                    false,
+                    format!("Saved '{name}'. Tools activate on the next reload or restart."),
+                )
+            };
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "status": "ok",
+                    "applied": applied,
+                    "message": message
+                })),
+            )
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": format!("could not save: {e}")})),
@@ -6651,19 +6678,31 @@ pub async fn remove_mcp_server(
     axum::extract::Path(name): axum::extract::Path<String>,
 ) -> impl IntoResponse {
     let config_path = state.kernel.config.home_dir.join("config.toml");
-    match delete_mcp_server(&config_path, &name) {
-        Ok(true) => (
-            StatusCode::OK,
-            Json(serde_json::json!({"status": "ok", "restart_required": true})),
-        ),
+    // As in add_mcp_server: no non-Send error may live across the .await.
+    let deleted = delete_mcp_server(&config_path, &name).map_err(|e| e.to_string());
+    match deleted {
+        Ok(true) => {
+            // Drop the connection right away and rebuild the tool cache
+            // (reload_extension_mcps diffs the effective list, whose
+            // sources no longer include this server).
+            let applied = if state.kernel.self_handle_upgraded() {
+                let _ = state.kernel.reload_extension_mcps().await;
+                true
+            } else {
+                false
+            };
+            Json(serde_json::json!({"status": "ok", "applied": applied})).into_response()
+        }
         Ok(false) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "no such server"})),
-        ),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": format!("could not delete: {e}")})),
-        ),
+        )
+            .into_response(),
     }
 }
 
@@ -6779,11 +6818,26 @@ pub async fn list_mcp_servers(State(state): State<Arc<AppState>>) -> impl IntoRe
                     })
                 }
             };
+            // Secrets stay out of the API: `env` entries are `KEY=value`
+            // pairs whose values are vault/env material, and `headers` can
+            // carry bearer tokens. Report only the variable NAMES.
+            let env_names: Vec<String> = s
+                .env
+                .iter()
+                .map(|e| e.split('=').next().unwrap_or(e).to_string())
+                .collect();
+            let header_names: Vec<String> = s
+                .headers
+                .iter()
+                .map(|h| h.split(':').next().unwrap_or(h).trim().to_string())
+                .collect();
             serde_json::json!({
                 "name": s.name,
                 "transport": transport,
                 "timeout_secs": s.timeout_secs,
-                "env": s.env,
+                "env_names": env_names,
+                "header_names": header_names,
+                "headers_vaulted": !s.headers.is_empty(),
             })
         })
         .collect();

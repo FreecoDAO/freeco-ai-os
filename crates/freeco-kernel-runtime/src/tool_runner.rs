@@ -747,9 +747,9 @@ pub async fn execute_tool(
         "process_start" => {
             tool_process_start(input, process_manager, caller_agent_id, exec_policy).await
         }
-        "process_poll" => tool_process_poll(input, process_manager).await,
-        "process_write" => tool_process_write(input, process_manager).await,
-        "process_kill" => tool_process_kill(input, process_manager).await,
+        "process_poll" => tool_process_poll(input, process_manager, caller_agent_id).await,
+        "process_write" => tool_process_write(input, process_manager, caller_agent_id).await,
+        "process_kill" => tool_process_kill(input, process_manager, caller_agent_id).await,
         "process_list" => tool_process_list(process_manager, caller_agent_id).await,
 
         // Skill install from GitHub (preview is read-only; install is approval-gated)
@@ -1856,7 +1856,7 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "media_transcribe".to_string(),
-            description: "Transcribe audio to text using speech-to-text. Auto-selects the best available provider (Groq Whisper or OpenAI Whisper). Returns the transcript.".to_string(),
+            description: "Transcribe audio to text using speech-to-text. With [media].local_only, uses the local Speaches service only (never a cloud fallback); otherwise the configured provider. Returns the transcript.".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -2058,7 +2058,7 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "speech_to_text".to_string(),
-            description: "Transcribe audio to text using speech-to-text. Uses the local speech service when [media].local_only is on (never a cloud fallback), otherwise Groq Whisper or OpenAI Whisper. Supported formats: mp3, wav, ogg, flac, m4a, webm.".to_string(),
+            description: "Transcribe audio to text using speech-to-text. Uses the local speech service when [media].local_only is on (never a cloud fallback), otherwise the configured provider (never a cloud fallback when local_only is on). Supported formats: mp3, wav, ogg, flac, m4a, webm.".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -2627,16 +2627,30 @@ async fn tool_web_fetch_legacy(input: &serde_json::Value) -> Result<String, Stri
         .await
         .map_err(|e| format!("HTTP request failed: {}", crate::web_fetch::error_chain(&e)))?;
     let status = resp.status();
-    // Reject responses larger than 10MB to prevent memory exhaustion
+    // Reject responses larger than 10MB to prevent memory exhaustion. A
+    // chunked response sends no Content-Length, so the header check does
+    // not fire for it: the stream itself is capped below rather than
+    // trusting headers.
     if let Some(len) = resp.content_length() {
         if len > 10 * 1024 * 1024 {
             return Err(format!("Response too large: {len} bytes (max 10MB)"));
         }
     }
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| format!("Failed to read response body: {e}"))?;
+    // A chunked response sends no Content-Length, so the header check above
+    // never fires for it. `chunk()` is capped with a running total instead
+    // of trusting headers: one extra chunk past 10MB fails the request.
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut resp = resp;
+    while let Some(chunk) = resp.chunk().await.transpose() {
+        let chunk = chunk.map_err(|e| format!("Failed to read response body: {e}"))?;
+        if bytes.len() + chunk.len() > 10 * 1024 * 1024 {
+            return Err(
+                "Response too large: over 10MB streamed (chunked, no Content-Length)".to_string(),
+            );
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let body = String::from_utf8_lossy(&bytes).into_owned();
     let max_len = 50_000;
     let truncated = if body.len() > max_len {
         format!(
@@ -2800,15 +2814,41 @@ async fn tool_shell_exec(
 
     // Prevent child from inheriting stdin (avoids blocking on Windows)
     cmd.stdin(std::process::Stdio::null());
+    // capture output so a timeout kill can't lose what the child printed
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    // The sandboxed child leads its own process group, so the kill below
+    // can stop it and its descendants on timeout instead of orphaning it
+    // (a `sleep 10000` under a 30s timeout otherwise leaks a process per
+    // attempt).
+    #[cfg(unix)]
+    cmd.process_group(0);
+    cmd.kill_on_drop(true);
 
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return Err(format!("Failed to execute command: {e}")),
+    };
     let result =
-        tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), cmd.output()).await;
+        tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), child.wait()).await;
 
     match result {
-        Ok(Ok(output)) => {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let exit_code = output.status.code().unwrap_or(-1);
+        Ok(Ok(status)) => {
+            // Take the output pipes; wait() above consumed the child but
+            // `output()` normally reads these for us, so read to EOF now
+            // (the process is gone, so ordering is safe).
+            use tokio::io::AsyncReadExt;
+            let mut stdout_buf = Vec::new();
+            let mut stderr_buf = Vec::new();
+            if let Some(mut o) = child.stdout.take() {
+                let _ = o.read_to_end(&mut stdout_buf).await;
+            }
+            if let Some(mut e) = child.stderr.take() {
+                let _ = e.read_to_end(&mut stderr_buf).await;
+            }
+            let stdout = String::from_utf8_lossy(&stdout_buf);
+            let stderr = String::from_utf8_lossy(&stderr_buf);
+            let exit_code = status.code().unwrap_or(-1);
 
             // Truncate very long outputs to prevent memory issues
             let max_output = 100_000;
@@ -5341,12 +5381,14 @@ async fn tool_process_start(
 async fn tool_process_poll(
     input: &serde_json::Value,
     pm: Option<&crate::process_manager::ProcessManager>,
+    caller_agent_id: Option<&str>,
 ) -> Result<String, String> {
     let pm = pm.ok_or("Process manager not available")?;
     let proc_id = input["process_id"]
         .as_str()
         .ok_or("Missing 'process_id' parameter")?;
-    let (stdout, stderr) = pm.read(proc_id).await?;
+    let agent_id = caller_agent_id.ok_or("Agent ID required for process_read")?;
+    let (stdout, stderr) = pm.read(agent_id, proc_id).await?;
     Ok(serde_json::json!({
         "stdout": stdout,
         "stderr": stderr,
@@ -5358,6 +5400,7 @@ async fn tool_process_poll(
 async fn tool_process_write(
     input: &serde_json::Value,
     pm: Option<&crate::process_manager::ProcessManager>,
+    caller_agent_id: Option<&str>,
 ) -> Result<String, String> {
     let pm = pm.ok_or("Process manager not available")?;
     let proc_id = input["process_id"]
@@ -5370,7 +5413,8 @@ async fn tool_process_write(
     } else {
         format!("{data}\n")
     };
-    pm.write(proc_id, &data).await?;
+    let agent_id = caller_agent_id.ok_or("Agent ID required for process_write")?;
+    pm.write(agent_id, proc_id, &data).await?;
     Ok(r#"{"status": "written"}"#.to_string())
 }
 
@@ -5378,12 +5422,14 @@ async fn tool_process_write(
 async fn tool_process_kill(
     input: &serde_json::Value,
     pm: Option<&crate::process_manager::ProcessManager>,
+    caller_agent_id: Option<&str>,
 ) -> Result<String, String> {
     let pm = pm.ok_or("Process manager not available")?;
     let proc_id = input["process_id"]
         .as_str()
         .ok_or("Missing 'process_id' parameter")?;
-    pm.kill(proc_id).await?;
+    let agent_id = caller_agent_id.ok_or("Agent ID required for process_kill")?;
+    pm.kill(agent_id, proc_id).await?;
     Ok(r#"{"status": "killed"}"#.to_string())
 }
 

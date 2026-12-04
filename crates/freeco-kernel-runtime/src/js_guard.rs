@@ -63,6 +63,12 @@ const DYNAMIC_CODE_WORDS: &[&str] = &[
     "fromCodePoint",
     "Reflect",
     "unescape",
+    // The remaining standard decoders: an encoded payload is as executable
+    // as a plain one, and `unescape` alone does not cover them.
+    "decodeuri",
+    "textdecoder",
+    // execCommand('insertHTML') writes raw markup on legacy paths.
+    "execcommand",
 ];
 
 /// Credential header names, used to make the refusal message specific.
@@ -431,9 +437,25 @@ fn check_html_injection(expr: &str, compact: &str) -> Option<String> {
             return Some(format!("injects code through `{needle}`"));
         }
     }
-    for sink in ["innerhtml=", "outerhtml="] {
+    // Any way of writing to the HTML sinks: `.innerHTML=`, `['innerHTML']=`,
+    // `.innerHTML+=` (the `=` of `+=` follows a `+`, which the compacted form
+    // still matches as `innerhtml+=`), and object-literal/`Object.assign`
+    // forms that name the property.
+    for sink in ["innerhtml", "outerhtml"] {
         for (i, _) in lower_compact.match_indices(sink) {
-            if !lower_compact[i + sink.len()..].starts_with('=') {
+            let after = &lower_compact[i + sink.len()..];
+            // A write is `=` or `+=` after the property name. `==` (and
+            // `===`) are comparisons — reading the sink is fine — and
+            // `.length`/`.` are reads too.
+            // `=` not followed by another `=` is an assignment; `+=` too.
+            // `innerHTML':`/`innerHTML":` are object-literal keys
+            // (`Object.assign(el,{innerHTML:x})`, `{'innerHTML': x}`).
+            let is_write = (after.starts_with('=') && !after.starts_with("=="))
+                || after.starts_with("+=")
+                || after.starts_with("':")
+                || after.starts_with("\":")
+                || after.starts_with(':');
+            if is_write {
                 return Some("assigns HTML (`innerHTML`/`outerHTML`), which can run code".into());
             }
         }
