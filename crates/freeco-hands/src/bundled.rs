@@ -56,6 +56,11 @@ pub fn bundled_hands() -> Vec<(&'static str, &'static str, &'static str)> {
             include_str!("../bundled/omniroute/SKILL.md"),
         ),
         (
+            "graphify",
+            include_str!("../bundled/graphify/HAND.toml"),
+            include_str!("../bundled/graphify/SKILL.md"),
+        ),
+        (
             "speaches",
             include_str!("../bundled/speaches/HAND.toml"),
             include_str!("../bundled/speaches/SKILL.md"),
@@ -299,6 +304,35 @@ mod tests {
 
     /// The OmniRoute caretaker works through OmniRoute's MCP tools, not a shell,
     /// and the gateway stays on loopback.
+    #[test]
+    fn graphify_hand_is_read_only_and_loopback() {
+        let (id, toml_content, skill_content) = bundled_hands()
+            .into_iter()
+            .find(|(id, _, _)| *id == "graphify")
+            .unwrap();
+        let def = parse_bundled(id, toml_content, skill_content).unwrap();
+        assert_eq!(def.mcp_servers, vec!["graphify".to_string()]);
+        // Analysis only: no shell, no file writes.
+        assert!(!def
+            .tools
+            .iter()
+            .any(|t| t == "shell_exec" || t == "file_write"));
+        assert!(def
+            .tools
+            .iter()
+            .filter(|t| t.starts_with("mcp_"))
+            .all(|t| t.starts_with("mcp_graphify_")));
+        let container = def.container.as_ref().expect("graphify is a service hand");
+        assert!(
+            container.image.starts_with("localhost/"),
+            "FreecoDAO fork built locally"
+        );
+        assert_eq!(
+            container.env.get("GRAPHIFY_BIND").map(String::as_str),
+            Some("127.0.0.1:8765")
+        );
+    }
+
     #[test]
     fn omniroute_hand_uses_mcp_not_shell() {
         let (id, toml_content, skill_content) = bundled_hands()
