@@ -1021,11 +1021,14 @@ For alerts, read the current plan's symbol, date, stop, target and effective
 `flat_by`, and substitute them into these commands:
 
 ```bash
-$PY $DT/trader-alerts/alerts.py add --symbol <TICKER> --stop <STOP> --date <PLAN-DATE>
-$PY $DT/trader-alerts/alerts.py add --symbol <TICKER> --target <TARGET> --date <PLAN-DATE>
-$PY $DT/trader-alerts/alerts.py add --symbol <TICKER> --at <PLAN-FLAT-BY> --date <PLAN-DATE> --label "flat by close"
+$PY $DT/trader-alerts/alerts.py add --symbol <TICKER> --stop <STOP> --date <PLAN-DATE> --id <TICKER>-<PLAN-DATE>-stop
+$PY $DT/trader-alerts/alerts.py add --symbol <TICKER> --target <TARGET> --date <PLAN-DATE> --id <TICKER>-<PLAN-DATE>-target
+$PY $DT/trader-alerts/alerts.py add --symbol <TICKER> --at <PLAN-FLAT-BY> --date <PLAN-DATE> --id <TICKER>-<PLAN-DATE>-flat --label "flat by close"
 ```
 
+For a retry, use `alerts.py list` to verify that each existing ID has the
+same symbol, date and price or time; do not add it again. If a rule differs,
+report the mismatch and HOLD instead of treating it as the current plan.
 Do not use `--before-close` on this already adjusted time: on an early-close
 day it would shift the alert a second time. Do not use `add --from-plan` for
 this purpose at the pinned commit.

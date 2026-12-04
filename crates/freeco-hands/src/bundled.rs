@@ -324,6 +324,9 @@ mod tests {
             "ticket.py approve --index 1",
             "ptr.py new --tickers TSLA NVDA --read",
             "--at <PLAN-FLAT-BY> --date <PLAN-DATE>",
+            "--id <TICKER>-<PLAN-DATE>-stop",
+            "--id <TICKER>-<PLAN-DATE>-target",
+            "--id <TICKER>-<PLAN-DATE>-flat",
             "take_profit.limit_price",
             "stop_loss.stop_price",
         ] {
