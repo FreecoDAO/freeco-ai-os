@@ -507,7 +507,7 @@ pub fn compute_next_run_after(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{Duration, Timelike};
+    use chrono::{Duration, TimeZone, Timelike};
     use freeco_types::scheduler::{CronAction, CronDelivery};
 
     /// Build a minimal valid `CronJob` with an `Every` schedule.
@@ -902,16 +902,18 @@ mod tests {
             expr: "0 */4 * * *".into(),
             tz: None,
         };
-        let now = Utc::now();
+        // A fixed time 30 seconds before a 4-hourly boundary: with the real
+        // clock the test failed whenever CI ran in that last minute.
+        let now = Utc.with_ymd_and_hms(2026, 1, 1, 3, 59, 30).unwrap();
         let next = compute_next_run_after(&schedule, now);
-        // Must be strictly after `now` and at least ~1 hour away
-        // (the closest 4-hourly boundary is at least minutes away).
+        assert_eq!(next, Utc.with_ymd_and_hms(2026, 1, 1, 4, 0, 0).unwrap());
         assert!(next > now, "next_run should be strictly after now");
-        let diff = next - now;
-        assert!(
-            diff.num_minutes() >= 1,
-            "Expected next_run at least 1 min away, got {} seconds",
-            diff.num_seconds()
+        // At exactly a boundary, the same second is skipped: the run after it
+        // is the next boundary, not now (the bug from #55).
+        let at_boundary = Utc.with_ymd_and_hms(2026, 1, 1, 4, 0, 0).unwrap();
+        assert_eq!(
+            compute_next_run_after(&schedule, at_boundary),
+            Utc.with_ymd_and_hms(2026, 1, 1, 8, 0, 0).unwrap()
         );
     }
 
