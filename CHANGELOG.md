@@ -11,6 +11,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- MCP servers are managed live. A config reload connects new servers and
+  disconnects removed ones without a restart; `POST`/`DELETE /api/mcp/servers`
+  apply immediately and report `applied`. The server list returns env and
+  header names only, never their values.
+- Settings > MCP: server and tool rows open detail panels (address, status,
+  last error, timeout, Test connection, input schema), and a Local services
+  card shows speaches from the new `GET /api/services/status` ([media],
+  local-only).
+- A bundled graphify hand: the freeco-graphify container (localhost image,
+  loopback bind, graph volume) and a read-only analyst agent using only the
+  graphify MCP tools. The example config has a graphify `[[mcp_servers]]`
+  entry whose key is `${GRAPHIFY_KEY}` from the vault. TEST-PLAN.md lists
+  every control on the page with the role allow/deny cases.
+
 - Agents can be put to sleep. `agent_sleep` stops an agent's background loop
   and scheduled work, so it uses no tokens, until a message or
   `agent_activate` wakes it; the flag survives a restart. Any agent allowed
