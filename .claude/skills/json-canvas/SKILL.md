@@ -64,7 +64,7 @@ Nodes are objects placed on the canvas. Array order determines z-index: first no
 
 | Attribute | Required | Type | Description |
 |-----------|----------|------|-------------|
-| `id` | Yes | string | Unique 16-char hex identifier |
+| `id` | Yes | string | Unique string identifier (generate 16-char hex IDs by convention) |
 | `type` | Yes | string | `text`, `file`, `link`, or `group` |
 | `x` | Yes | integer | X position in pixels |
 | `y` | Yes | integer | Y position in pixels |
