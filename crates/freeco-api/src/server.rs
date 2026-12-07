@@ -886,6 +886,15 @@ pub async fn build_router(
             "/api/approvals/{id}/reject",
             axum::routing::post(routes::reject_request),
         )
+        // Remembered "Always allow" answers, revocable from Settings.
+        .route(
+            "/api/permissions/grants",
+            axum::routing::get(routes::list_permission_grants),
+        )
+        .route(
+            "/api/permissions/grants/{id}",
+            axum::routing::delete(routes::revoke_permission_grant),
+        )
         // Usage endpoints
         .route("/api/usage", axum::routing::get(routes::usage_stats))
         .route(
