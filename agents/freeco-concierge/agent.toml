@@ -39,7 +39,10 @@ max_concurrent_tools = 8
 [capabilities]
 # Admin tools stay off: no hand_activate/hand_deactivate, container_*,
 # agent_spawn, provider_key_set or skill installs. Commands run in the
-# sandbox only (shell = []).
+# sandbox only (shell = []). No skill_execute: shell and Python skills run
+# on the host. No cron_create: its delivery writes any host file and sends
+# to any recipient without the channel_send approval. schedule_* covers
+# the Concierge's own schedules.
 tools = [
     "file_read", "file_write", "file_list",
     "memory_store", "memory_recall",
@@ -51,9 +54,8 @@ tools = [
     "sandbox_exec",
     "hand_list", "hand_status",
     "schedule_create", "schedule_list", "schedule_delete",
-    "cron_create", "cron_list", "cron_cancel",
     "channel_send",
-    "skill_list", "skill_describe", "skill_execute",
+    "skill_list", "skill_describe",
     "agent_send", "agent_list", "agent_delegate",
 ]
 network = ["*"]

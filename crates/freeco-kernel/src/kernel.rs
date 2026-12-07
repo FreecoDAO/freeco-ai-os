@@ -14304,16 +14304,12 @@ system_prompt = "You are a test agent."
             "schedule_create",
             "schedule_list",
             "schedule_delete",
-            "cron_create",
-            "cron_list",
-            "cron_cancel",
             "knowledge_add_entity",
             "knowledge_add_relation",
             "knowledge_query",
             "channel_send",
             "skill_list",
             "skill_describe",
-            "skill_execute",
             "agent_delegate",
         ] {
             assert!(names.iter().any(|n| n == tool), "concierge lacks {tool}");
@@ -14336,6 +14332,11 @@ system_prompt = "You are a test agent."
             "skill_reload",
             "skill_install_github",
             "system_audit",
+            // Shell and Python skills run on the host.
+            "skill_execute",
+            // Cron delivery writes host files and messages anyone unasked.
+            "cron_create",
+            "cron_cancel",
         ] {
             assert!(
                 !names.iter().any(|n| n == tool),
