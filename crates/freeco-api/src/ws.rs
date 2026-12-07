@@ -890,13 +890,43 @@ async fn handle_text_message(
                     return;
                 }
             }
+            // `parallel` (the assistant popup): when the agent is busy and no
+            // conversation is named, a worker copy takes the message in a new
+            // conversation instead of it waiting, and the window is told with
+            // a `delegated` frame. With no idle worker it waits as before.
+            let mut target = agent_id;
+            let mut new_session = parsed["new_session"].as_bool().unwrap_or(false);
+            if parsed["parallel"].as_bool().unwrap_or(false)
+                && pinned_session.is_none()
+                && state.kernel.is_busy(agent_id)
+            {
+                if let Ok(Some(worker)) = state.kernel.worker_for(agent_id) {
+                    target = worker;
+                    new_session = true;
+                    let name = state
+                        .kernel
+                        .registry
+                        .get(worker)
+                        .map(|e| e.name)
+                        .unwrap_or_default();
+                    let _ = send_json(
+                        sender,
+                        &serde_json::json!({
+                            "type": "delegated",
+                            "agent_id": worker.to_string(),
+                            "agent_name": name,
+                        }),
+                    )
+                    .await;
+                }
+            }
             // `new_session`: start a conversation named `title` and send there
             // (the assistant popup's "new task"). Reported back as a
             // `session` frame so the window knows where it is now. Like a
             // pinned send, it leaves the agent's current conversation alone.
             let pinned_session = match pinned_session {
                 Some(sid) => Some(sid),
-                None if parsed["new_session"].as_bool().unwrap_or(false) => {
+                None if new_session => {
                     let title = parsed["title"]
                         .as_str()
                         .map(str::trim)
@@ -904,14 +934,14 @@ async fn handle_text_message(
                         .map(|t| t.chars().take(60).collect::<String>());
                     match state
                         .kernel
-                        .create_agent_session_opts(agent_id, title.as_deref(), false)
+                        .create_agent_session_opts(target, title.as_deref(), false)
                     {
                         Ok(v) => {
                             let _ = send_json(
                                 sender,
                                 &serde_json::json!({
                                     "type": "session",
-                                    "agent_id": agent_id.to_string(),
+                                    "agent_id": target.to_string(),
                                     "session_id": v["session_id"],
                                     "label": v["label"],
                                 }),
@@ -923,7 +953,7 @@ async fn handle_text_message(
                                 .map(freeco_types::agent::SessionId)
                         }
                         Err(e) => {
-                            warn!(agent_id = %agent_id, "Could not start a new conversation: {e}");
+                            warn!(agent_id = %target, "Could not start a new conversation: {e}");
                             None
                         }
                     }
@@ -932,14 +962,14 @@ async fn handle_text_message(
             };
             let started = match pinned_session {
                 Some(session_id) => state.kernel.send_message_streaming_in_session(
-                    agent_id,
+                    target,
                     session_id,
                     &content,
                     Some(kernel_handle),
                     ws_content_blocks,
                 ),
                 None => state.kernel.send_message_streaming(
-                    agent_id,
+                    target,
                     &content,
                     Some(kernel_handle),
                     None,
@@ -1645,8 +1675,17 @@ fn classify_streaming_error(err: &freeco_kernel::error::KernelError) -> String {
     if inner.contains("Agent not found") {
         return "Agent not found. It may have been stopped or deleted.".to_string();
     }
+    // FreEco's own limits explain themselves: which one, when it lifts, and
+    // where to change it. Compacting does not lift any of them.
+    if let freeco_kernel::error::KernelError::Freeco(
+        freeco_types::error::FreecoError::QuotaExceeded(why),
+    ) = err
+    {
+        return why.clone();
+    }
     if inner.contains("quota") || inner.contains("Quota") {
-        return "Token quota exceeded. Try /compact or /new to free up space.".to_string();
+        return "A usage limit was reached. Check Settings → Budget, or wait and try again."
+            .to_string();
     }
     if inner.contains(freeco_kernel::kernel::CONVERSATION_RESET_WHILE_WAITING) {
         return freeco_kernel::kernel::CONVERSATION_RESET_WHILE_WAITING.to_string();
@@ -2406,5 +2445,16 @@ mod tests {
 
         let uma = access("uma", UserRole::User);
         assert!(ws_permission(&uma, id, "assistant", "message", "", "").is_ok());
+    }
+
+    /// FreEco's own limits reach the chat with their explanation, not the
+    /// old "Try /compact" advice, which lifts none of them.
+    #[test]
+    fn quota_errors_keep_their_explanation() {
+        let why = "Hourly token limit reached; it lifts at 14:00.".to_string();
+        let err = freeco_kernel::error::KernelError::Freeco(
+            freeco_types::error::FreecoError::QuotaExceeded(why.clone()),
+        );
+        assert_eq!(classify_streaming_error(&err), why);
     }
 }
