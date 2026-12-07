@@ -6265,7 +6265,7 @@ mod tests {
         let fake = Arc::new(FakeKernelHandle::new().gating("shell_exec"));
         let kernel: Arc<dyn KernelHandle> = fake.clone();
         assert!(gate(&kernel, "shell_exec", "ls -la").await);
-        assert!(gate(&kernel, "shell_exec", "grep -rn main src").await);
+        assert!(gate(&kernel, "shell_exec", "grep -n main src/main.rs").await);
         assert_eq!(fake.approvals_asked(), 0);
 
         // Not read-only: asked, and "Always allow" would store the prefix.

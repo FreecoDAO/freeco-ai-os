@@ -213,6 +213,38 @@ fn names_a_secret(argv: &[String]) -> bool {
     })
 }
 
+/// Whether the program is named with a path (`./ls`, `/usr/bin/ls`).
+/// An agent that can write files can put its own program at such a path
+/// and give it a read-only name, so only a bare name found on `PATH`
+/// counts as that program.
+fn has_path(program: &str) -> bool {
+    program.contains(['/', '\\'])
+}
+
+/// A search that walks whole directory trees, or one that also reads hidden
+/// and ignored files. Run over a home directory it reads every key file in
+/// it, so it asks.
+fn searches_widely(base: &str, args: &[String]) -> bool {
+    let short_flag_has = |a: &str, flags: &[char]| {
+        a.starts_with('-') && !a.starts_with("--") && a[1..].contains(flags)
+    };
+    match base {
+        "grep" => args.iter().any(|a| {
+            a == "--recursive"
+                || a == "--dereference-recursive"
+                || a.contains("recurse")
+                || short_flag_has(a, &['r', 'R'])
+        }),
+        "rg" => args.iter().any(|a| {
+            a == "--hidden"
+                || a.starts_with("--no-ignore")
+                || a == "--unrestricted"
+                || short_flag_has(a, &['u', '.'])
+        }),
+        _ => false,
+    }
+}
+
 fn runs_or_writes(base: &str, args: &[String]) -> bool {
     match base {
         "find" => args.iter().any(|a| FIND_ACTION_FLAGS.contains(&a.as_str())),
@@ -249,7 +281,11 @@ pub fn is_read_only(tool_name: &str, input: &Value) -> bool {
     let Some(argv) = argv_of(tool_name, input) else {
         return false;
     };
-    READ_ONLY_BINS.contains(&base_name(&argv[0]).as_str())
+    if has_path(&argv[0]) {
+        return false;
+    }
+    let base = base_name(&argv[0]);
+    READ_ONLY_BINS.contains(&base.as_str()) && !searches_widely(&base, &argv[1..])
 }
 
 /// What "Always allow" stores for this call, or `None` when it may never be
@@ -269,15 +305,22 @@ pub fn remember_prefix(tool_name: &str, input: &Value) -> Option<String> {
     }
     let argv = argv_of(tool_name, input)?;
     let base = base_name(&argv[0]);
+    // A program named with a path is remembered with that path, so a grant
+    // for `git log` does not cover `./git log`, a program the agent wrote.
+    let program = if has_path(&argv[0]) {
+        argv[0].clone()
+    } else {
+        base.clone()
+    };
     let sub = argv.get(1).filter(|w| {
         let mut chars = w.chars();
         chars.next().is_some_and(|c| c.is_ascii_lowercase())
             && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
     });
     match sub {
-        Some(sub) => Some(format!("{base} {sub}")),
+        Some(sub) => Some(format!("{program} {sub}")),
         None if MULTI_COMMAND_BINS.contains(&base.as_str()) => None,
-        None => Some(base),
+        None => Some(program),
     }
 }
 
@@ -296,10 +339,9 @@ mod tests {
             "ls -la",
             "cat README.md",
             "head -n 5 src/main.rs",
-            "grep -rn \"fn main\" src",
+            "grep -n \"fn main\" src/main.rs",
             "rg approval crates",
             "find . -name Cargo.toml",
-            "/usr/bin/ls",
         ] {
             assert!(is_read_only("shell_exec", &sh(cmd)), "{cmd}");
         }
@@ -324,6 +366,15 @@ mod tests {
             "cat $(whoami)",
             "env ls",
             "xargs ls",
+            "./ls",
+            "/usr/bin/ls",
+            "grep -rn key /home",
+            "grep -R key /home",
+            "grep --recursive key /home",
+            "grep -d recurse key /home",
+            "rg --hidden key /home",
+            "rg -uu key /home",
+            "rg --no-ignore key /home",
         ] {
             assert!(!is_read_only("shell_exec", &sh(cmd)), "{cmd}");
         }
@@ -374,7 +425,11 @@ mod tests {
         );
         assert_eq!(
             remember_prefix("shell_exec", &sh("/usr/bin/podman ps")).as_deref(),
-            Some("podman ps")
+            Some("/usr/bin/podman ps")
+        );
+        assert_eq!(
+            remember_prefix("shell_exec", &sh("./git log")).as_deref(),
+            Some("./git log")
         );
         assert_eq!(
             remember_prefix("shell_exec", &sh("ls -la")).as_deref(),

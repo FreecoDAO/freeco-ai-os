@@ -5503,7 +5503,7 @@ args = ["-y", "@modelcontextprotocol/server-filesystem", "/path"]</pre>
               <p style="font-size:13px;color:var(--text-dim);margin:6px 0 14px">
                 Each row is an "Always allow" you chose. That agent can make that call again without asking.
                 For commands it covers only the start of the command shown, so <code>git log</code> does not allow <code>git push</code>.
-                Read-only commands such as <code>ls</code>, <code>cat</code> and <code>grep</code> never ask.
+                Read-only commands such as <code>ls</code>, <code>cat</code> and <code>grep</code> do not ask. A recursive search still asks.
                 Deleting, raising privileges, the network, secrets and skill installs always ask and are never remembered.
                 Revoke a row and the next call asks again.
               </p>

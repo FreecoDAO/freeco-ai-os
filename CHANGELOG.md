@@ -16,7 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Read-only shell commands (`ls`, `cat`, `head`, `grep`, `rg`, `find`
   without `-exec`/`-delete`, and a few more) run without asking. `awk`,
   `sed`, `xargs` and `env` are not on the list. Git still asks once, because
-  a repository's config can make it run programs.
+  a repository's config can make it run programs. A recursive `grep`, an
+  `rg` that reads hidden or ignored files, and a program named with a path
+  (`./ls`) still ask.
 - A deny list that always asks and is never remembered: interpreters,
   privilege changes, deleting, the network, paths that hold secrets,
   commands with shell metacharacters, and `skill_install_github`. The chat
