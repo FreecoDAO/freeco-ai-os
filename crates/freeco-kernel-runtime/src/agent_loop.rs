@@ -177,6 +177,17 @@ fn is_silent_token(text: &str) -> bool {
 const TOOL_ERROR_GUIDANCE: &str =
     "[System: One or more tool calls failed. Failed tools did not produce usable data. Do NOT invent missing results, cite nonexistent search results, or pretend failed tools succeeded. If your next steps depend on a failed tool, either retry with a materially different approach or explain the failure to the user and stop. Do not write files, store memory, or take downstream actions based on failed tool outputs.]";
 
+/// Note added after approval denials. It used to suggest `auto_approve = true`
+/// or `--yolo`, which told the agent to ask the owner to switch approvals off.
+fn approval_denied_notice(denial_count: usize) -> String {
+    format!(
+        "[System: {denial_count} tool call(s) were denied by approval policy. \
+         Do NOT retry denied tools. Explain to the owner what you wanted to do and why. \
+         If they want it done, ask them to approve the call when it is asked again. \
+         Never suggest turning approvals off.]"
+    )
+}
+
 fn append_tool_error_guidance(tool_result_blocks: &mut Vec<ContentBlock>) {
     let has_tool_error = tool_result_blocks
         .iter()
@@ -1320,15 +1331,7 @@ pub async fn run_agent_loop(
                     .count();
                 if denial_count > 0 {
                     tool_result_blocks.push(ContentBlock::Text {
-                        text: format!(
-                            "[System: {} tool call(s) were denied by approval policy. \
-                             Do NOT retry denied tools. Explain to the user what you \
-                             wanted to do and that it requires their approval. \
-                             Hint: set auto_approve = true in [approval] section of \
-                             config.toml, or start with --yolo flag, to auto-approve \
-                             all tool calls.]",
-                            denial_count
-                        ),
+                        text: approval_denied_notice(denial_count),
                         provider_metadata: None,
                     });
                 }
@@ -2878,15 +2881,7 @@ pub async fn run_agent_loop_streaming(
                     .count();
                 if denial_count > 0 {
                     tool_result_blocks.push(ContentBlock::Text {
-                        text: format!(
-                            "[System: {} tool call(s) were denied by approval policy. \
-                             Do NOT retry denied tools. Explain to the user what you \
-                             wanted to do and that it requires their approval. \
-                             Hint: set auto_approve = true in [approval] section of \
-                             config.toml, or start with --yolo flag, to auto-approve \
-                             all tool calls.]",
-                            denial_count
-                        ),
+                        text: approval_denied_notice(denial_count),
                         provider_metadata: None,
                     });
                 }
@@ -3876,6 +3871,16 @@ mod tests {
     use async_trait::async_trait;
     use freeco_types::tool::ToolCall;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn approval_denied_notice_never_suggests_turning_approvals_off() {
+        let n = approval_denied_notice(2);
+        assert!(n.contains("2 tool call(s) were denied"));
+        assert!(n.contains("Do NOT retry denied tools"));
+        assert!(n.contains("Never suggest turning approvals off"));
+        assert!(!n.contains("--yolo"));
+        assert!(!n.contains("auto_approve"));
+    }
 
     #[test]
     fn test_max_iterations_constant() {
