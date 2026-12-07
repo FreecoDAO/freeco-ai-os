@@ -182,8 +182,8 @@ const TOOL_ERROR_GUIDANCE: &str =
 fn approval_denied_notice(denial_count: usize) -> String {
     format!(
         "[System: {denial_count} tool call(s) were denied by approval policy. \
-         Do NOT retry denied tools. Explain to the owner what you wanted to do and why. \
-         If they want it done, ask them to approve the call when it is asked again. \
+         Do NOT retry denied tools on your own. Explain to the owner what you wanted to do and why. \
+         Retry only if the owner says to, and they approve the call when it is asked again. \
          Never suggest turning approvals off.]"
     )
 }
