@@ -563,7 +563,7 @@ impl HandRegistry {
         let reqs = self.check_requirements(hand_id).ok()?;
 
         // Only non-optional requirements gate readiness.
-        // Optional requirements (e.g. chromium for browser hand) are nice-to-have;
+        // Optional requirements are nice-to-have;
         // missing them results in "degraded" status but not "requirements not met".
         let requirements_met = reqs.iter().all(|(req, ok)| *ok || req.optional);
 
@@ -1052,7 +1052,7 @@ mod tests {
         let reg = HandRegistry::new();
         reg.load_bundled();
 
-        // Browser hand requires python3 (non-optional) + chromium (optional).
+        // Browser hand requires chromium (non-optional), and nothing else.
         // requirements_met only reflects non-optional requirements.
         // degraded = active + any requirement (including optional) unsatisfied.
         let instance = reg.activate("browser", HashMap::new(), None).unwrap();
@@ -1061,14 +1061,13 @@ mod tests {
 
         // Check individual requirements
         let reqs = reg.check_requirements("browser").unwrap();
-        let python_met = reqs.iter().any(|(req, ok)| req.key == "python3" && *ok);
         let chromium_met = reqs.iter().any(|(req, ok)| req.key == "chromium" && *ok);
 
-        // requirements_met only gates on non-optional (python3)
-        assert_eq!(r.requirements_met, python_met);
+        // requirements_met gates on chromium
+        assert_eq!(r.requirements_met, chromium_met);
 
         // degraded = active + any requirement unsatisfied
-        if python_met && chromium_met {
+        if chromium_met {
             assert!(!r.degraded); // all met, not degraded
         } else {
             assert!(r.degraded); // something is missing, degraded
