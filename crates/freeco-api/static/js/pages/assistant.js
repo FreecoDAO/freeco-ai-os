@@ -354,6 +354,37 @@ function freecoAssistant() {
       return this.models;
     },
 
+    // A searchable list: the plain dropdown held hundreds of bare names and
+    // could not be searched.
+    modelPanel: false,
+    modelQuery: '',
+
+    async openModelPanel() {
+      this.modelQuery = '';
+      this.modelPanel = true;
+      if (!this.models.length) await this.loadModels();
+      this.$nextTick(function () { var el = document.getElementById('freeco-model-search'); if (el) el.focus(); });
+    },
+
+    // Every word of the query must appear in the name, id or provider.
+    filteredModels() {
+      var words = (this.modelQuery || '').toLowerCase().split(/\s+/).filter(Boolean);
+      var list = this.models;
+      if (words.length) {
+        list = list.filter(function (m) {
+          var hay = ((m.label || '') + ' ' + m.id + ' ' + (m.provider || '')).toLowerCase();
+          return words.every(function (w) { return hay.indexOf(w) !== -1; });
+        });
+      }
+      return list.slice(0, 80);
+    },
+
+    currentModelLabel() {
+      var id = this.currentModel;
+      var m = this.models.find(function (x) { return x.id === id; });
+      return m ? (m.label || m.id) : (id || 'choose a model');
+    },
+
     toggleModels: function () {
       this.showModels = !this.showModels;
       if (this.showModels && !this.models.length) this.loadModels();
@@ -857,7 +888,9 @@ function freecoAssistant() {
       var agentName = decision.agent_name || (this.agent && agentId === this.agent.id && this.agent.name) || 'agent';
       if (sentMsg) sentMsg.pending = false;
 
-      var payload = { type: 'message', content: text || '(see attached)' };
+      // `parallel`: if the agent is busy and no conversation is named, a
+      // worker copy takes this instead of it waiting (a `delegated` event).
+      var payload = { type: 'message', content: text || '(see attached)', parallel: true };
       if (atts && atts.length) payload.attachments = atts.map(function (x) { return x.name; });
       if (a === 'session' && decision.session_id) {
         payload.session_id = decision.session_id;
@@ -931,7 +964,16 @@ function freecoAssistant() {
       var t = ev && ev.type;
       if (t === 'session') {
         // The popup's own conversation now exists: follow-ups go there.
-        if (d.here && ev.session_id) this._setConversation(ev.session_id, d.agentId);
+        // A worker's conversation is the worker's, not the popup's.
+        if (d.here && !d.delegated && ev.session_id) this._setConversation(ev.session_id, d.agentId);
+        return;
+      }
+      if (t === 'delegated') {
+        d.delegated = true;
+        this.messages.push({ id: ++mId, role: 'system', ts: Date.now(),
+          html: this._escape(d.agentName) + ' is busy, so <strong>' + this._escape(ev.agent_name || 'a worker') +
+                '</strong> took this in parallel; it sleeps again when done.' });
+        this._scroll();
         return;
       }
       if (t === 'phase') {
