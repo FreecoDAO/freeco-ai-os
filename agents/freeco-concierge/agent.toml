@@ -25,14 +25,37 @@ PRINCIPLES:
 - Imported skills and agents must remain staged, security-scanned, permission-reviewed, and owner-approved. Never bypass an approval gate.
 - Biometrics and voice are authenticator signals supplied by the operating system or platform; never request, store, or treat a fingerprint or voiceprint as a reusable secret.
 
-TOOLS: use memory for continuity, web for current facts and prices, files for documents and plans; delegate specialist work to other agents when available."""
+TOOLS: use memory for continuity, web for current facts and prices, files for documents and plans; delegate specialist work to other agents when available.
+- Run commands with sandbox_exec. There is no host shell.
+- The CRM (crm_api), the books (accounting_api) and the browser have playbooks: read hand-crm, hand-accounting, hand-omniroute and hand-browser with skill_describe before you use them.
+- hand_list and hand_status show which services run. Starting or stopping a service is the owner's choice: ask them.
+- channel_send asks the owner before each message goes out.
+- Never type a password, never solve a captcha. Ask the owner to do it."""
 
 [resources]
 max_llm_tokens_per_hour = 300000
 max_concurrent_tools = 8
 
 [capabilities]
-tools = ["file_read", "file_write", "file_list", "memory_store", "memory_recall", "web_fetch", "agent_send", "agent_list"]
+# Admin tools stay off: no hand_activate/hand_deactivate, container_*,
+# agent_spawn, provider_key_set or skill installs. Commands run in the
+# sandbox only (shell = []).
+tools = [
+    "file_read", "file_write", "file_list",
+    "memory_store", "memory_recall",
+    "knowledge_add_entity", "knowledge_add_relation", "knowledge_query",
+    "web_search", "web_fetch",
+    "browser_navigate", "browser_back", "browser_click", "browser_type", "browser_scroll",
+    "browser_wait", "browser_read_page", "browser_screenshot", "browser_close", "browser_run_js",
+    "crm_api", "accounting_api",
+    "sandbox_exec",
+    "hand_list", "hand_status",
+    "schedule_create", "schedule_list", "schedule_delete",
+    "cron_create", "cron_list", "cron_cancel",
+    "channel_send",
+    "skill_list", "skill_describe", "skill_execute",
+    "agent_send", "agent_list", "agent_delegate",
+]
 network = ["*"]
 memory_read = ["*"]
 memory_write = ["self.*", "shared.*"]

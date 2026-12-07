@@ -14264,4 +14264,98 @@ system_prompt = "You are a test agent."
 
         kernel.shutdown();
     }
+
+    /// The shipped Concierge gets its toolbox and the hand playbooks, and no
+    /// admin tools: those come only with the CEO role.
+    #[test]
+    fn the_concierge_has_its_toolbox_and_no_admin_tools() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kernel = boot_test_kernel(&tmp, "freeco-concierge-toolbox");
+
+        let manifest: AgentManifest =
+            toml::from_str(include_str!("../../../agents/freeco-concierge/agent.toml"))
+                .expect("concierge manifest parses");
+        assert!(manifest.capabilities.shell.is_empty(), "no host shell");
+        assert!(!manifest.capabilities.agent_spawn);
+        assert!(
+            !manifest.tags.iter().any(|t| t.eq_ignore_ascii_case("ceo")),
+            "the manifest must not carry the CEO role"
+        );
+        let agent_id = kernel.spawn_agent(manifest).expect("concierge spawns");
+
+        let names: Vec<String> = kernel
+            .available_tools(agent_id)
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        for tool in [
+            "web_search",
+            "web_fetch",
+            "browser_navigate",
+            "browser_read_page",
+            "browser_click",
+            "browser_type",
+            "browser_screenshot",
+            "crm_api",
+            "accounting_api",
+            "sandbox_exec",
+            "hand_list",
+            "hand_status",
+            "schedule_create",
+            "schedule_list",
+            "schedule_delete",
+            "cron_create",
+            "cron_list",
+            "cron_cancel",
+            "knowledge_add_entity",
+            "knowledge_add_relation",
+            "knowledge_query",
+            "channel_send",
+            "skill_list",
+            "skill_describe",
+            "skill_execute",
+            "agent_delegate",
+        ] {
+            assert!(names.iter().any(|n| n == tool), "concierge lacks {tool}");
+        }
+        for tool in [
+            "shell_exec",
+            "process_start",
+            "hand_activate",
+            "hand_deactivate",
+            "container_list",
+            "container_logs",
+            "container_start",
+            "container_stop",
+            "container_restart",
+            "agent_spawn",
+            "agent_kill",
+            "agent_set_model",
+            "agent_skills_set",
+            "provider_key_set",
+            "skill_reload",
+            "skill_install_github",
+            "system_audit",
+        ] {
+            assert!(
+                !names.iter().any(|n| n == tool),
+                "concierge must not have {tool}"
+            );
+        }
+
+        // channel_send speaks for the owner, so it asks first by default.
+        assert!(kernel.approval_manager.requires_approval("channel_send"));
+
+        // The hand playbooks are skills the Concierge can read.
+        let registry = kernel
+            .skill_registry
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        for (name, _, _) in freeco_skills::bundled::hand_playbooks() {
+            assert!(registry.get(name).is_some(), "{name} not readable");
+        }
+        drop(registry);
+
+        kernel.shutdown();
+    }
 }
