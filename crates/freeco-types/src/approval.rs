@@ -145,6 +145,12 @@ pub struct ApprovalRequest {
     pub requested_at: DateTime<Utc>,
     /// Auto-deny timeout in seconds.
     pub timeout_secs: u64,
+    /// What "Always allow" stores for this call. For a shell call it is the
+    /// command prefix (`git log`); for any other tool it is empty, meaning
+    /// the whole tool for this agent. `None` means the call is on the deny
+    /// list and can never be remembered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remember_prefix: Option<String>,
 }
 
 /// Placeholder text that means an agent filled the field to satisfy the
@@ -321,8 +327,6 @@ pub struct ApprovalPolicy {
     /// Timeout in seconds before the request auto-denies.
     /// Default: 4 hours, range: 10 seconds..=24 hours.
     pub timeout_secs: u64,
-    /// Auto-approve in autonomous mode. Default: `false`.
-    pub auto_approve_autonomous: bool,
     /// Alias: if `auto_approve = true`, clears the require list at boot.
     #[serde(default, alias = "auto_approve")]
     pub auto_approve: bool,
@@ -341,7 +345,6 @@ impl Default for ApprovalPolicy {
         Self {
             require_approval: default_require_approval(),
             timeout_secs: DEFAULT_TIMEOUT_SECS,
-            auto_approve_autonomous: false,
             auto_approve: false,
         }
     }
@@ -456,6 +459,7 @@ mod tests {
             risk_level: RiskLevel::High,
             requested_at: Utc::now(),
             timeout_secs: DEFAULT_TIMEOUT_SECS,
+            remember_prefix: None,
         }
     }
 
@@ -699,8 +703,16 @@ mod tests {
             vec!["shell_exec".to_string(), "browser_run_js".to_string()]
         );
         assert_eq!(policy.timeout_secs, DEFAULT_TIMEOUT_SECS);
-        assert!(!policy.auto_approve_autonomous);
         assert!(!policy.auto_approve);
+    }
+
+    /// `auto_approve_autonomous` was removed; a config that still sets it
+    /// must load, with the key ignored.
+    #[test]
+    fn removed_auto_approve_autonomous_still_loads() {
+        let policy: ApprovalPolicy =
+            serde_json::from_str(r#"{"auto_approve_autonomous": true}"#).unwrap();
+        assert_eq!(policy.require_approval, default_require_approval());
     }
 
     #[test]
@@ -709,7 +721,6 @@ mod tests {
         let policy: ApprovalPolicy = serde_json::from_str("{}").unwrap();
         assert_eq!(policy.timeout_secs, DEFAULT_TIMEOUT_SECS);
         assert_eq!(policy.require_approval, default_require_approval());
-        assert!(!policy.auto_approve_autonomous);
     }
 
     #[test]
@@ -851,14 +862,12 @@ mod tests {
         let policy = ApprovalPolicy {
             require_approval: vec!["shell_exec".into(), "file_delete".into()],
             timeout_secs: 120,
-            auto_approve_autonomous: true,
             auto_approve: false,
         };
         let json = serde_json::to_string(&policy).unwrap();
         let back: ApprovalPolicy = serde_json::from_str(&json).unwrap();
         assert_eq!(back.require_approval, policy.require_approval);
         assert_eq!(back.timeout_secs, 120);
-        assert!(back.auto_approve_autonomous);
     }
 }
 
@@ -879,6 +888,7 @@ mod plain_language_tests {
             risk_level: RiskLevel::High,
             requested_at: Utc::now(),
             timeout_secs: 3600,
+            remember_prefix: None,
         }
     }
 

@@ -15,6 +15,9 @@ function settingsPage() {
     usersLoadError: '',
     usersMsg: '',
     usersBusy: false,
+    // Approvals: remembered "Always allow" answers (permission grants)
+    grants: [],
+    grantsLoadError: '',
     sysInfo: {},
     usageData: [],
     tools: [],
@@ -1439,6 +1442,38 @@ function settingsPage() {
           await self.loadUsers();
         } catch(e) {
           FreecoToast.error(e.message || 'Could not remove account');
+        }
+      });
+    },
+
+    // -- Approvals (permission grants) --
+    async loadGrants() {
+      this.grantsLoadError = '';
+      try {
+        var data = await FreecoAPI.get('/api/permissions/grants');
+        this.grants = (data && data.grants) || [];
+      } catch(e) {
+        this.grants = [];
+        this.grantsLoadError = 'Could not load approvals: ' + (e.message || e);
+      }
+    },
+
+    formatGrantDate(ts) {
+      if (!ts) return '';
+      var d = new Date(ts);
+      return isNaN(d.getTime()) ? ts : d.toLocaleString();
+    },
+
+    revokeGrant(g) {
+      var self = this;
+      var what = g.command_prefix ? (g.tool_name + ' "' + g.command_prefix + '"') : g.tool_name;
+      FreecoToast.confirm('Revoke approval', 'Ask again before ' + (g.agent_name || g.agent_id) + ' uses ' + what + '?', async function() {
+        try {
+          await FreecoAPI.del('/api/permissions/grants/' + encodeURIComponent(g.id));
+          FreecoToast.success('Revoked. The next call will ask again.');
+          await self.loadGrants();
+        } catch(e) {
+          FreecoToast.error(e.message || 'Could not revoke');
         }
       });
     },
