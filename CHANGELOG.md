@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Each turn has a budget: 200,000 input tokens and 15 minutes by default
+  (`max_turn_input_tokens`, `max_turn_minutes` in `[resources]`; 0 turns a
+  limit off). At 80 % the agent is told to wrap up. At the limit the turn
+  ends with what it had so far and a question whether to go on.
+- After 3 failed attempts in a row on one step (`max_step_failures`) the
+  agent stops, lists what it tried and the errors, and asks the owner. A
+  shell command counts per program.
+
+### Changed
+
+- An approval that is not answered within 5 minutes (`approval_park_secs`)
+  parks the turn with a "waiting for your approval" message. The request
+  stays open. Approve or deny it, then send a message: the next ask for the
+  same action uses that answer, or waits on the same request instead of
+  opening a second one. Before, the turn could hang for up to 4 hours.
+  Parked requests do not count toward the 5-pending limit and expire at
+  their own timeout.
+- The loop guard's outcome check is now used: the same call giving the same
+  result is flagged, and after 3 times the next identical call is blocked.
+  Repeated status polls wait 5 to 60 seconds before running again.
+
 ## [0.10.0] - 2026-11-21
 
 ### Added

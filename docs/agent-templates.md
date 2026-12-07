@@ -848,6 +848,10 @@ periodic = { cron = "every 5m" }                                     # Periodic 
 [resources]
 max_llm_tokens_per_hour = 150000    # Token budget per hour
 max_concurrent_tools = 5            # Max parallel tool executions
+max_turn_input_tokens = 200000      # Input tokens per turn, all model calls added (0 = no limit)
+max_turn_minutes = 15               # Minutes per turn (0 = no limit)
+max_step_failures = 3               # Failures in a row on one step before it stops and asks (0 = never)
+approval_park_secs = 300            # Wait for an approval this long, then park the turn (0 = full approval timeout)
 
 # Capability grants (principle of least privilege)
 [capabilities]
@@ -900,7 +904,7 @@ agree, checked before an approval is requested:
 HAND.toml takes the same `[exec_policy]` (including
 `[exec_policy.containers]`). A hand that lists `shell_exec` **without** an
 `[exec_policy]` gets shell denied.
-5. **Set token budgets**. Use `max_llm_tokens_per_hour` to prevent runaway costs. Start with 100,000 and adjust based on usage.
+5. **Set token budgets**. Use `max_llm_tokens_per_hour` to prevent runaway costs. Start with 100,000 and adjust based on usage. Each turn also has its own limits (`max_turn_input_tokens`, `max_turn_minutes`). At the limit the agent stops and asks you whether to go on. Raise them for agents that run long tasks.
 6. **Add fallback models**. If your primary model has rate limits or availability issues, add a `[[fallback_models]]` entry.
 7. **Use memory for continuity**. Grant `memory_store` and `memory_recall` so the agent can persist context across sessions.
 
