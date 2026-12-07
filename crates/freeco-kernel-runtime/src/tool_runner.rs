@@ -316,11 +316,21 @@ async fn approval_gate(
         {
             let agent_id_str = caller_agent_id.unwrap_or("unknown");
             let input_str = input.to_string();
-            let summary = format!(
-                "{}: {}",
-                tool_name,
-                freeco_types::truncate_str(&input_str, 200)
-            );
+            // A long input is cut for display. The hash of the full input is
+            // added so two calls that differ only after the cut get different
+            // summaries. A parked turn reuses a late answer for the same
+            // summary, so it must not match a different command.
+            let summary = if input_str.len() > 200 {
+                use sha2::{Digest, Sha256};
+                format!(
+                    "{}: {} (full input sha256 {})",
+                    tool_name,
+                    freeco_types::truncate_str(&input_str, 200),
+                    hex::encode(Sha256::digest(input_str.as_bytes()))
+                )
+            } else {
+                format!("{tool_name}: {input_str}")
+            };
             // The agent's own reason, when it supplied one. Any tool may carry
             // `purpose`; the approval-gated ones ask for it in their schema.
             let purpose = input

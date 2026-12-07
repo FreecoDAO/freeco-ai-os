@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   opening a second one. Before, the turn could hang for up to 4 hours.
   Parked requests do not count toward the 5-pending limit and expire at
   their own timeout.
+  A late answer only applies to the exact same input: an approval summary
+  for a long input now carries a hash of the full input.
 - The loop guard's outcome check is now used: the same call giving the same
   result is flagged, and after 3 times the next identical call is blocked.
   Repeated status polls wait 5 to 60 seconds before running again.
