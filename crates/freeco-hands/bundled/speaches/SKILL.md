@@ -25,7 +25,14 @@ in `SPEACHES_API_KEY`.
   audio_base_url = "http://127.0.0.1:8010"
   tts_openai_base_url = "http://127.0.0.1:8010"
   local_audio_api_key_env = "SPEACHES_API_KEY"
+
+  [tts]
+  enabled = true
   ```
+
+  `[tts] enabled = true` lets the dashboard read replies aloud with these
+  voices (`POST /api/speak`). Without it, the dashboard uses the browser's own
+  voices.
 
   No `/v1` on the end: FreEco.ai appends `/v1/audio/...` itself.
   `local_audio_api_key_env` makes it send this service's key rather than your
@@ -57,9 +64,22 @@ in `SPEACHES_API_KEY`.
 English, Ukrainian, German, French and Italian. Other models download on first
 use and are kept in the `models` volume.
 
-Text-to-speech voices vary by language. Kokoro covers English, French and
-Italian among others; Piper has Ukrainian and German voices. Ask
-`GET /v1/audio/voices` rather than assuming one exists.
+Whisper runs in int8 (`WHISPER__COMPUTE_TYPE`), which is several times faster
+on a CPU than the float32 it used before.
+
+These voices are loaded at start as well, about 0.3 GB downloaded once:
+
+| Language | Model | Voice |
+|---|---|---|
+| English | `speaches-ai/Kokoro-82M-v1.0-ONNX-int8` | `af_heart` (US), `bf_emma` (UK) |
+| French | `speaches-ai/Kokoro-82M-v1.0-ONNX-int8` | `ff_siwis` |
+| French (fallback) | `speaches-ai/piper-fr_FR-siwis-medium` | `siwis` |
+| German | `speaches-ai/piper-de_DE-thorsten-high` | `thorsten` |
+
+FreEco.ai picks the voice by language from `[tts.voices]` in `config.toml`.
+There is no Swiss German voice; German speech uses the standard German one.
+Other voices vary by language. Ask `GET /v1/audio/voices` rather than
+assuming one exists.
 
 ## Privacy
 

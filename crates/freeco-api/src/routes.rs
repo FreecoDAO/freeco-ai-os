@@ -13454,6 +13454,81 @@ pub async fn transcribe_only(
     }
 }
 
+/// Body of `POST /api/speak`.
+#[derive(serde::Deserialize)]
+pub struct SpeakRequest {
+    /// The words to read, already cleaned of Markdown.
+    pub text: String,
+    /// Language tag such as `en-GB` or `de-CH`. Default: English.
+    #[serde(default)]
+    pub lang: Option<String>,
+}
+
+/// POST /api/speak — a reply read aloud by the local text-to-speech service.
+///
+/// Answers 404 when `[tts]` is off, when speech is not sent to a local
+/// service, or when `[tts.voices]` has no voice for the language. The
+/// dashboard then reads the reply with the browser's own voices. Text never
+/// goes to a cloud service from here. Nothing is stored.
+pub async fn speak(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<SpeakRequest>,
+) -> axum::response::Response {
+    let engine = &state.kernel.tts_engine;
+    let lang = req.lang.as_deref().unwrap_or("en");
+    let choice = match engine.local_voice_for_lang(lang) {
+        Some(c) if engine.is_enabled() => c.clone(),
+        _ => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"error": "no local voice for this language"})),
+            )
+                .into_response()
+        }
+    };
+    let text = req.text.trim();
+    if text.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "no text"})),
+        )
+            .into_response();
+    }
+    if text.len() > engine.max_text_length() {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(serde_json::json!({
+                "error": format!("text too long (max {} bytes)", engine.max_text_length())
+            })),
+        )
+            .into_response();
+    }
+    match engine
+        .synthesize_with_model(
+            text,
+            Some(choice.model.as_str()),
+            Some(choice.voice.as_str()),
+            Some("mp3"),
+        )
+        .await
+    {
+        Ok(r) => (
+            StatusCode::OK,
+            [
+                (axum::http::header::CONTENT_TYPE, "audio/mpeg"),
+                (axum::http::header::CACHE_CONTROL, "no-store"),
+            ],
+            r.audio_data,
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({"error": e})),
+        )
+            .into_response(),
+    }
+}
+
 /// GET /api/uploads/{file_id} — Serve an uploaded file.
 pub async fn serve_upload(Path(file_id): Path<String>) -> impl IntoResponse {
     // Validate file_id is a UUID to prevent path traversal

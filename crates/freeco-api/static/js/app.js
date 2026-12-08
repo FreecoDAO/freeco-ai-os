@@ -835,6 +835,98 @@ window.FreecoVoiceCfg = {
     }
     var cands = sameLang.length ? sameLang : pool;
     return cands.find(function (v) { return /natural|neural/i.test(v.name || ''); }) || cands[0];
+  },
+
+  // Local voices: POST /api/speak reads text with the local Speaches voices
+  // when [tts] is on. A 404 means no local voice for this language, so the
+  // caller uses the browser's voices instead. Text never leaves the machine.
+  _audio: null,
+  _speakGen: 0,
+  _noLocalVoice: {},
+  _fetchSpeech: function (piece, lang) {
+    var headers = { 'Content-Type': 'application/json' };
+    var token = window.FreecoAPI && FreecoAPI.getToken && FreecoAPI.getToken();
+    if (token) headers['Authorization'] = 'Bearer ' + token;
+    return fetch('/api/speak', {
+      method: 'POST', headers: headers, body: JSON.stringify({ text: piece, lang: lang })
+    }).then(function (res) {
+      if (!res.ok) { var err = new Error('speak failed (' + res.status + ')'); err.status = res.status; throw err; }
+      return res.blob();
+    });
+  },
+  // Read clean text with a local voice. Resolves false when there is none,
+  // so the caller falls back to the browser; true once it is handled.
+  // hooks.onstart / hooks.onend follow the playback.
+  speakLocal: function (text, hooks) {
+    hooks = hooks || {};
+    var self = this;
+    var lang = this.lang();
+    this.stopLocal();
+    var gen = this._speakGen;
+    if (this._noLocalVoice[lang]) return Promise.resolve(false);
+    // Pieces of about 1000 characters, cut at sentence ends: each is one
+    // request, well under the server's limit, and the next is fetched while
+    // the current one plays.
+    var sentences = String(text || '').slice(0, 20000).match(/[^.!?]{1,400}([.!?]+|$)\s*/g) || [];
+    var parts = [];
+    var cur = '';
+    sentences.forEach(function (s) {
+      if (cur && (cur + s).length > 1000) { parts.push(cur); cur = ''; }
+      cur += s;
+    });
+    parts.push(cur);
+    parts = parts.map(function (p) { return p.trim(); }).filter(Boolean);
+    if (!parts.length) return Promise.resolve(false);
+    var finish = function () {
+      if (gen !== self._speakGen) return;
+      self._audio = null;
+      if (hooks.onend) hooks.onend();
+    };
+    var play = function (i, blob) {
+      if (gen !== self._speakGen) return;
+      var url = URL.createObjectURL(blob);
+      var a = new Audio(url);
+      self._audio = a;
+      var upcoming = i + 1 < parts.length ? self._fetchSpeech(parts[i + 1], lang) : null;
+      if (upcoming) upcoming.catch(function () { /* handled below */ });
+      var done = false;
+      var next = function () {
+        if (done) return;
+        done = true;
+        URL.revokeObjectURL(url);
+        if (gen !== self._speakGen) return;
+        if (!upcoming) { finish(); return; }
+        upcoming.then(function (b) { play(i + 1, b); }, finish);
+      };
+      a.onended = next;
+      a.onerror = next;
+      a.play().catch(function () { done = true; URL.revokeObjectURL(url); finish(); });
+    };
+    return this._fetchSpeech(parts[0], lang).then(function (blob) {
+      if (gen !== self._speakGen) return true;
+      if (hooks.onstart) hooks.onstart();
+      play(0, blob);
+      return true;
+    }, function (err) {
+      if (err && err.status === 404) self._noLocalVoice[lang] = true;
+      return gen !== self._speakGen;
+    });
+  },
+  stopLocal: function () {
+    this._speakGen++;
+    if (this._audio) { try { this._audio.pause(); } catch (e) { /* ignore */ } }
+    this._audio = null;
+  },
+  isLocalSpeaking: function () { return !!this._audio; },
+  pauseLocal: function () {
+    if (!this._audio) return false;
+    try { this._audio.pause(); } catch (e) { /* ignore */ }
+    return true;
+  },
+  resumeLocal: function () {
+    if (!this._audio) return false;
+    try { this._audio.play(); } catch (e) { /* ignore */ }
+    return true;
   }
 };
 
