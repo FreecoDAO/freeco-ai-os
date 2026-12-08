@@ -284,7 +284,8 @@ function chatPage() {
         var res = await FreecoAPI.get(this._agentUrl('/browser/screenshot'));
         if (!res.active) { this.browserMsg = res.message || 'No browser open.'; return; }
         var d = res.data || {};
-        var b64 = d.image || d.screenshot || d.data || (typeof d === 'string' ? d : '');
+        // The daemon sends { image_base64, url, format } (browser.rs Screenshot).
+        var b64 = d.image_base64 || d.image || d.screenshot || (typeof d === 'string' ? d : '');
         this.browserShot = b64 ? ('data:image/png;base64,' + b64.replace(/^data:image\/\w+;base64,/, '')) : null;
         this.browserMsg = b64 ? '' : 'The browser answered without an image.';
       } catch (e) { this.browserMsg = 'Could not reach the browser: ' + e.message; }
