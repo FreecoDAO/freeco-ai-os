@@ -9,6 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- "Allow always" now works. The approve route reads `remember` and stores a
+  permission grant for that agent, tool and command prefix (`git log`, not
+  all of `git`). The next matching call runs without asking. Grants live in
+  a new `permission_grants` table (schema v18; v17 is kept free for PR #52).
+- Read-only shell commands (`ls`, `cat`, `head`, `grep`, `rg`, `find`
+  without `-exec`/`-delete`, and a few more) run without asking. `awk`,
+  `sed`, `xargs` and `env` are not on the list. Git still asks once, because
+  a repository's config can make it run programs. A recursive `grep`, an
+  `rg` that reads hidden or ignored files, and a program named with a path
+  (`./ls`) still ask.
+- A deny list that always asks and is never remembered: interpreters,
+  privilege changes, deleting, the network, paths that hold secrets,
+  commands with shell metacharacters, and `skill_install_github`. The chat
+  cards hide "Allow always" for these.
+- Calls that cannot be undone are never remembered either: `channel_send`,
+  `email_send`, `file_delete`, `git_push`, `agent_kill`. Each one is still
+  approved one at a time, so the owner sees every message before it goes.
+- Settings > Approvals lists every grant with a Revoke button
+  (`GET /api/permissions/grants`, `DELETE /api/permissions/grants/{id}`).
+  Storing and revoking a grant is written to the audit log.
+
+### Removed
+
+- `[approval] auto_approve_autonomous`. Nothing ever read it. An old config
+  that sets it still loads; the key is ignored.
 - The Concierge has a real toolbox: web search, the browser tools, the CRM
   (`crm_api`), the books (`accounting_api`, read-only), `sandbox_exec`,
   `hand_list` and `hand_status`, schedules (`schedule_*`), the knowledge

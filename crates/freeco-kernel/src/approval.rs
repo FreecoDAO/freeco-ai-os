@@ -133,6 +133,13 @@ impl ApprovalManager {
             .collect()
     }
 
+    /// One pending request, if it is still waiting.
+    pub fn pending_request(&self, request_id: Uuid) -> Option<ApprovalRequest> {
+        self.pending
+            .get(&request_id)
+            .map(|r| r.value().request.clone())
+    }
+
     /// List recent non-pending approvals, newest first.
     pub fn list_recent(&self, limit: usize) -> Vec<ApprovalRecord> {
         let recent = self.recent.lock().unwrap_or_else(|e| e.into_inner());
@@ -215,6 +222,7 @@ mod tests {
             risk_level: RiskLevel::High,
             requested_at: Utc::now(),
             timeout_secs,
+            remember_prefix: None,
         }
     }
 
@@ -245,7 +253,6 @@ mod tests {
         let policy = ApprovalPolicy {
             require_approval: vec!["file_write".to_string(), "file_delete".to_string()],
             timeout_secs: 30,
-            auto_approve_autonomous: false,
             auto_approve: false,
         };
         let mgr = ApprovalManager::new(policy);
@@ -328,7 +335,6 @@ mod tests {
         let new_policy = ApprovalPolicy {
             require_approval: vec!["file_write".to_string()],
             timeout_secs: 120,
-            auto_approve_autonomous: true,
             auto_approve: false,
         };
         mgr.update_policy(new_policy);
@@ -338,7 +344,6 @@ mod tests {
 
         let policy = mgr.policy();
         assert_eq!(policy.timeout_secs, 120);
-        assert!(policy.auto_approve_autonomous);
     }
 
     // -----------------------------------------------------------------------
@@ -500,6 +505,5 @@ mod tests {
             policy.timeout_secs >= 3600,
             "an approval must outlive a coffee break"
         );
-        assert!(!policy.auto_approve_autonomous);
     }
 }

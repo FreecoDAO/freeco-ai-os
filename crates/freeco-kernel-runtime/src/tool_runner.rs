@@ -315,6 +315,23 @@ async fn approval_gate(
             && (kh.requires_approval(tool_name) || ALWAYS_ASK_TOOLS.contains(&tool_name))
         {
             let agent_id_str = caller_agent_id.unwrap_or("unknown");
+            // The deny list always asks. Otherwise a read-only command, or a
+            // call the owner already chose "Always allow" for, runs without
+            // asking again (see `permission_rules`).
+            // A grant is per agent, so a call with no known agent is never
+            // remembered.
+            let remember_prefix = caller_agent_id
+                .and_then(|_| crate::permission_rules::remember_prefix(tool_name, input));
+            if crate::permission_rules::is_read_only(tool_name, input) {
+                debug!(tool_name, "Approval skipped: read-only command");
+                return None;
+            }
+            if let (Some(prefix), Some(agent_id)) = (remember_prefix.as_deref(), caller_agent_id) {
+                if kh.has_permission_grant(agent_id, tool_name, prefix) {
+                    debug!(tool_name, prefix, "Approval skipped: owner's grant");
+                    return None;
+                }
+            }
             let input_str = input.to_string();
             let summary = format!(
                 "{}: {}",
@@ -329,7 +346,13 @@ async fn approval_gate(
                 .map(str::trim)
                 .filter(|p| !p.is_empty());
             match kh
-                .request_approval(agent_id_str, tool_name, &summary, purpose)
+                .request_approval_rememberable(
+                    agent_id_str,
+                    tool_name,
+                    &summary,
+                    purpose,
+                    remember_prefix.as_deref(),
+                )
                 .await
             {
                 Ok(true) => {
@@ -6230,6 +6253,71 @@ mod tests {
         assert_eq!(fake.approvals_asked(), 3);
     }
 
+    async fn gate(kernel: &Arc<dyn KernelHandle>, tool: &str, command: &str) -> bool {
+        let input = serde_json::json!({ "command": command });
+        approval_gate("call", tool, &input, Some(kernel), Some("agent-1"), None)
+            .await
+            .is_none()
+    }
+
+    #[tokio::test]
+    async fn read_only_commands_skip_the_question() {
+        let fake = Arc::new(FakeKernelHandle::new().gating("shell_exec"));
+        let kernel: Arc<dyn KernelHandle> = fake.clone();
+        assert!(gate(&kernel, "shell_exec", "ls -la").await);
+        assert!(gate(&kernel, "shell_exec", "grep -n main src/main.rs").await);
+        assert_eq!(fake.approvals_asked(), 0);
+
+        // Not read-only: asked, and "Always allow" would store the prefix.
+        assert!(gate(&kernel, "shell_exec", "git log --oneline").await);
+        assert!(gate(&kernel, "shell_exec", "find . -delete").await);
+        assert_eq!(fake.approvals_asked(), 2);
+        assert_eq!(
+            *fake.prefixes.lock().unwrap(),
+            vec![Some("git log".to_string()), None]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_grant_skips_the_question_for_the_same_prefix_only() {
+        let fake = Arc::new(FakeKernelHandle::new().gating("shell_exec").with_grant(
+            "agent-1",
+            "shell_exec",
+            "git log",
+        ));
+        let kernel: Arc<dyn KernelHandle> = fake.clone();
+        assert!(gate(&kernel, "shell_exec", "git log -5").await);
+        assert_eq!(fake.approvals_asked(), 0);
+        assert!(gate(&kernel, "shell_exec", "git push").await);
+        assert_eq!(fake.approvals_asked(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_deny_list_ignores_grants() {
+        let fake = Arc::new(
+            FakeKernelHandle::new()
+                .gating("shell_exec")
+                .with_grant("agent-1", "shell_exec", "rm")
+                .with_grant("agent-1", "shell_exec", "cat")
+                .with_grant("agent-1", "skill_install_github", ""),
+        );
+        let kernel: Arc<dyn KernelHandle> = fake.clone();
+        assert!(gate(&kernel, "shell_exec", "rm -rf build").await);
+        assert!(gate(&kernel, "shell_exec", "cat .env").await);
+        let input = serde_json::json!({"source": "o/r"});
+        approval_gate(
+            "call",
+            "skill_install_github",
+            &input,
+            Some(&kernel),
+            Some("agent-1"),
+            None,
+        )
+        .await;
+        assert_eq!(fake.approvals_asked(), 3);
+        assert_eq!(*fake.prefixes.lock().unwrap(), vec![None, None, None]);
+    }
+
     #[tokio::test]
     async fn nobody_is_asked_about_a_call_that_will_be_refused() {
         let fake = Arc::new(FakeKernelHandle::new());
@@ -7257,6 +7345,12 @@ mod tests {
         cancelled: std::sync::Mutex<Vec<String>>,
         jobs: std::sync::Mutex<Vec<serde_json::Value>>,
         approval_requests: std::sync::atomic::AtomicUsize,
+        /// Tools the fake policy gates. Empty unless a test asks.
+        gated: Vec<String>,
+        /// (agent, tool, prefix) grants the owner "remembered".
+        grants: std::sync::Mutex<Vec<(String, String, String)>>,
+        /// The remember prefix of each approval request, in order.
+        prefixes: std::sync::Mutex<Vec<Option<String>>>,
     }
 
     impl FakeKernelHandle {
@@ -7266,7 +7360,24 @@ mod tests {
                 cancelled: std::sync::Mutex::new(Vec::new()),
                 jobs: std::sync::Mutex::new(Vec::new()),
                 approval_requests: std::sync::atomic::AtomicUsize::new(0),
+                gated: Vec::new(),
+                grants: std::sync::Mutex::new(Vec::new()),
+                prefixes: std::sync::Mutex::new(Vec::new()),
             }
+        }
+
+        fn gating(mut self, tool: &str) -> Self {
+            self.gated.push(tool.to_string());
+            self
+        }
+
+        fn with_grant(self, agent: &str, tool: &str, prefix: &str) -> Self {
+            self.grants.lock().unwrap().push((
+                agent.to_string(),
+                tool.to_string(),
+                prefix.to_string(),
+            ));
+            self
         }
 
         fn approvals_asked(&self) -> usize {
@@ -7293,6 +7404,39 @@ mod tests {
             self.approval_requests
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(true)
+        }
+
+        async fn request_approval_rememberable(
+            &self,
+            agent_id: &str,
+            tool_name: &str,
+            action_summary: &str,
+            purpose: Option<&str>,
+            remember_prefix: Option<&str>,
+        ) -> Result<bool, String> {
+            self.prefixes
+                .lock()
+                .unwrap()
+                .push(remember_prefix.map(str::to_string));
+            self.request_approval(agent_id, tool_name, action_summary, purpose)
+                .await
+        }
+
+        fn requires_approval(&self, tool_name: &str) -> bool {
+            self.gated.iter().any(|t| t == tool_name)
+        }
+
+        fn has_permission_grant(
+            &self,
+            agent_id: &str,
+            tool_name: &str,
+            command_prefix: &str,
+        ) -> bool {
+            self.grants
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(a, t, p)| a == agent_id && t == tool_name && p == command_prefix)
         }
 
         // Test double. Records nothing and touches no real key store: a mock
