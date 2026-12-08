@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Replies from Claude Code agents stream as they are written. The driver asks
+  the CLI for partial messages, so text reaches the chat token by token
+  instead of in one piece at the end, and the whole message the CLI repeats
+  afterwards is not shown twice. A tool call is announced as soon as its
+  name is written, so "Using ..." shows while the call is still being typed.
+- The chat shows a progress line while the agent works: "Working on it..."
+  when nothing has arrived after 1.5 s, "This one takes a moment..." after
+  8 s, "Thinking..." while the model reasons, and a plain line for the tool
+  that runs ("Searching the web...", "Asking the CRM...", "Asking another
+  agent..."). Reasoning is sent in batches at most every 0.5 s; with
+  `/think stream` it fills the reasoning panel. The texts are fixed: no
+  extra model call.
+- Memory embeddings no longer hold up a reply. An embedding request gives up
+  after 2 s, recall and remember fall back to text after 1.5 s, and greetings
+  ("hi", "ok thanks") skip the vector search. When the embedding provider
+  refuses the key (401, 402, 403, or a 429 that says the quota or credit is
+  used up), embeddings pause for 10 minutes with one warning instead of
+  failing on every turn.
+
+### Fixed
+
+- Token usage for Claude Code agents counts the cached part of the prompt.
+  It was recorded as 2 input tokens per turn, so cost tracking and context
+  pressure read a 60k-token prompt as empty.
+- A tool that starts while text is streaming no longer replaces that text in
+  the chat bubble, and a tool call shown from streamed text gets no second
+  card.
+
 ## [0.10.0] - 2026-11-21
 
 ### Added

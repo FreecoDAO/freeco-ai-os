@@ -10,8 +10,24 @@ use freeco_types::model_catalog::{
     OPENAI_BASE_URL, TOGETHER_BASE_URL, VLLM_BASE_URL,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use tracing::{debug, warn};
 use zeroize::Zeroizing;
+
+/// Longest one embedding request may take. Recall sits in front of the
+/// first model call, so a slow or unreachable provider delayed every reply.
+const EMBED_HTTP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How long embeddings are skipped after the provider says the key has no
+/// credit or is not accepted. Without this every turn paid a failing round
+/// trip (1-6 s) before the model was even called.
+const EMBED_BREAKER_SECS: u64 = 600;
+
+/// Most time an embedding a person waits on may take (recall before the
+/// reply, remember before the reply is marked done) before falling back to
+/// text, so the reply is never held up by a slow embedding provider.
+pub const RECALL_EMBED_BUDGET: Duration = Duration::from_millis(1500);
 
 /// Error type for embedding operations.
 #[derive(Debug, thiserror::Error)]
@@ -68,6 +84,8 @@ pub struct OpenAIEmbeddingDriver {
     model: String,
     client: reqwest::Client,
     dims: usize,
+    /// Unix time (seconds) until which calls are skipped; 0 when closed.
+    paused_until: AtomicU64,
 }
 
 #[derive(Serialize)]
@@ -96,8 +114,12 @@ impl OpenAIEmbeddingDriver {
             api_key: Zeroizing::new(config.api_key),
             base_url: config.base_url,
             model: config.model,
-            client: reqwest::Client::new(),
+            client: reqwest::Client::builder()
+                .timeout(EMBED_HTTP_TIMEOUT)
+                .build()
+                .unwrap_or_default(),
             dims,
+            paused_until: AtomicU64::new(0),
         })
     }
 }
@@ -127,6 +149,15 @@ impl EmbeddingDriver for OpenAIEmbeddingDriver {
             return Ok(vec![]);
         }
 
+        let now = unix_now();
+        let until = self.paused_until.load(Ordering::Relaxed);
+        if until > now {
+            return Err(EmbeddingError::Http(format!(
+                "embeddings paused for {}s after the provider refused the key",
+                until - now
+            )));
+        }
+
         let url = format!("{}/embeddings", self.base_url);
         let body = EmbedRequest {
             model: &self.model,
@@ -146,6 +177,18 @@ impl EmbeddingDriver for OpenAIEmbeddingDriver {
 
         if status != 200 {
             let body_text = resp.text().await.unwrap_or_default();
+            if breaker_trips(status, &body_text) {
+                let previous = self
+                    .paused_until
+                    .swap(now + EMBED_BREAKER_SECS, Ordering::Relaxed);
+                if previous <= now {
+                    warn!(
+                        status,
+                        model = %self.model,
+                        "Embedding provider refused the key (no credit or not accepted);                          skipping embeddings for {EMBED_BREAKER_SECS}s and using text recall"
+                    );
+                }
+            }
             return Err(EmbeddingError::Api {
                 status,
                 message: body_text,
@@ -171,6 +214,57 @@ impl EmbeddingDriver for OpenAIEmbeddingDriver {
 
     fn dimensions(&self) -> usize {
         self.dims
+    }
+}
+
+/// Seconds since the Unix epoch.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Whether a failed embedding call means the key will keep failing: it is
+/// not accepted (401, 403), has no credit (402), or a 429 says the quota or
+/// credit is used up. An ordinary rate limit does not pause embeddings.
+fn breaker_trips(status: u16, body: &str) -> bool {
+    match status {
+        401 | 402 | 403 => true,
+        429 => {
+            let lower = body.to_ascii_lowercase();
+            lower.contains("insufficient_quota")
+                || lower.contains("credit_balance")
+                || lower.contains("billing")
+        }
+        _ => false,
+    }
+}
+
+/// Whether a message is worth a vector search before the reply.
+///
+/// A greeting or a thanks ("hi", "ok thanks") finds nothing a cheap text
+/// search would miss, so it skips the embedding round trip.
+pub fn worth_embedding(text: &str) -> bool {
+    let text = text.trim();
+    text.split_whitespace().count() > 2 || text.chars().count() > 24
+}
+
+/// Embed one text, giving up after `budget`.
+///
+/// Used where a person is waiting for the reply: on timeout the caller falls
+/// back to text recall instead of holding the turn.
+pub async fn embed_one_within(
+    driver: &(dyn EmbeddingDriver + Send + Sync),
+    text: &str,
+    budget: Duration,
+) -> Result<Vec<f32>, EmbeddingError> {
+    match tokio::time::timeout(budget, driver.embed_one(text)).await {
+        Ok(result) => result,
+        Err(_) => Err(EmbeddingError::Http(format!(
+            "embedding took longer than {} ms",
+            budget.as_millis()
+        ))),
     }
 }
 
@@ -295,6 +389,65 @@ pub fn embedding_from_bytes(bytes: &[u8]) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_without_credit_pauses_embeddings_but_a_rate_limit_does_not() {
+        assert!(breaker_trips(401, ""));
+        assert!(breaker_trips(402, ""));
+        assert!(breaker_trips(
+            429,
+            r#"{"error":{"code":"insufficient_quota"}}"#
+        ));
+        assert!(breaker_trips(429, "credit_balance_exhausted"));
+        assert!(!breaker_trips(429, "Rate limit reached, retry in 1s"));
+        assert!(!breaker_trips(500, "insufficient_quota"));
+    }
+
+    #[test]
+    fn small_talk_skips_the_vector_search() {
+        assert!(!worth_embedding("hi"));
+        assert!(!worth_embedding("  ok thanks "));
+        assert!(worth_embedding("Say hi in 3 words"));
+        assert!(worth_embedding("what did we decide about Geneva"));
+    }
+
+    struct SlowEmbedder;
+
+    #[async_trait]
+    impl EmbeddingDriver for SlowEmbedder {
+        async fn embed(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, EmbeddingError> {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Ok(texts.iter().map(|_| vec![1.0]).collect())
+        }
+        fn dimensions(&self) -> usize {
+            1
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_embedding_gives_up_within_its_budget() {
+        let started = std::time::Instant::now();
+        let result = embed_one_within(&SlowEmbedder, "hi", Duration::from_millis(50)).await;
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn an_open_breaker_skips_the_request() {
+        let driver = OpenAIEmbeddingDriver::new(EmbeddingConfig {
+            provider: "openai".into(),
+            model: "text-embedding-3-small".into(),
+            api_key: String::new(),
+            // Nothing listens here; an open breaker must not try it.
+            base_url: "http://127.0.0.1:9".into(),
+        })
+        .unwrap();
+        driver
+            .paused_until
+            .store(unix_now() + 60, Ordering::Relaxed);
+        let err = driver.embed_one("hi").await.unwrap_err().to_string();
+        assert!(err.contains("paused"), "{err}");
+    }
 
     #[test]
     fn test_cosine_similarity_identical() {
