@@ -378,7 +378,10 @@ jobs:
         with:
           context: .
           call: check
+      # Commercial releases need a private image. Internal releases (no
+      # COMMERCIAL_DISTRIBUTION) publish a public image, the owner's choice.
       - name: Reject a public existing GHCR package
+        if: env.COMMERCIAL_DISTRIBUTION == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -389,7 +392,9 @@ jobs:
           else
             package_path="/users/${REPOSITORY%%/*}/packages/container/freeco-ai-os"
           fi
-          package_visibility="$(gh api "$package_path" --jq '.visibility' 2>/dev/null || true)"
+          # A missing package is fine; gh prints the 404 body on stdout, so
+          # only trust the visibility when the call itself succeeded.
+          package_visibility="$(gh api "$package_path" --jq '.visibility' 2>/dev/null)" || package_visibility=""
           if [ -n "$package_visibility" ] && [ "$package_visibility" != "private" ]; then
             echo "::error::The existing GHCR freeco-ai-os package must be private before a commercial release."
             exit 1
@@ -427,6 +432,7 @@ jobs:
           severity: CRITICAL,HIGH
           vuln-type: os,library
       - name: Verify GHCR package is private
+        if: env.COMMERCIAL_DISTRIBUTION == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -442,11 +448,30 @@ jobs:
             echo "::error::The GHCR freeco-ai-os package must be private before publishing the release."
             exit 1
           }
+      - name: Report GHCR package visibility (internal release, public image)
+        if: env.COMMERCIAL_DISTRIBUTION != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          owner_type="$(gh api "/repos/$REPOSITORY" --jq '.owner.type')"
+          if [ "$owner_type" = "Organization" ]; then
+            package_path="/orgs/${REPOSITORY%%/*}/packages/container/freeco-ai-os"
+          else
+            package_path="/users/${REPOSITORY%%/*}/packages/container/freeco-ai-os"
+          fi
+          package_visibility="$(gh api "$package_path" --jq '.visibility' 2>/dev/null)" || package_visibility="unknown"
+          echo "GHCR freeco-ai-os visibility: $package_visibility"
+          if [ "$package_visibility" != "public" ]; then
+            # The API cannot change container visibility; the owner sets it once
+            # in the package settings. Warn, do not block the release.
+            echo "::warning::The freeco-ai-os image is $package_visibility. Set it to public once: Package settings > Change visibility."
+          fi
 
   # ── Publish the draft once every artifact is uploaded ─────────────────────
   # GitHub "immutable releases" freeze a release's assets the moment it is
   # published, so the desktop/cli jobs build into a DRAFT. This job flips it
-  # live after all artifacts, including the private GHCR image, pass their
+  # live after all artifacts, including the GHCR image, pass their
   # validation.
   publish-release:
     name: Publish release
