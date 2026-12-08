@@ -8494,14 +8494,33 @@ args = ["-y", "@modelcontextprotocol/server-filesystem", "/path"]</pre>
          The list was already being fetched into `models` and never rendered,
          so the only way to switch the assistant's model was to leave the chat
          and find it on another page. -->
-    <div class="freeco-model-row">
-      <select class="freeco-model-select" x-model="currentModel" @change="setModel($event.target.value)"
-              :title="'Model answering in this chat: ' + (currentModel || 'default')" aria-label="Model">
-        <template x-for="m in models" :key="m.id">
-          <option :value="m.id" x-text="m.label || m.id" :selected="m.id === currentModel"></option>
-        </template>
-      </select>
+    <!-- A searchable list: the plain dropdown held hundreds of bare names
+         and could not be searched. -->
+    <div class="freeco-model-row" style="position:relative">
+      <button type="button" class="freeco-model-select" style="text-align:left;cursor:pointer" @click="openModelPanel()"
+              :title="'Model answering in this chat: ' + (currentModel || 'default')" aria-label="Model"
+              aria-haspopup="listbox" :aria-expanded="modelPanel ? 'true' : 'false'">
+        <span x-text="currentModelLabel()"></span> ▾
+      </button>
       <span class="freeco-model-note" x-show="modelNote" x-cloak x-text="modelNote"></span>
+      <div x-show="modelPanel" x-cloak @click.outside="modelPanel = false"
+           style="position:absolute;bottom:100%;left:0;right:0;z-index:50;background:var(--surface);border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.25);max-height:320px;display:flex;flex-direction:column">
+        <input id="freeco-model-search" class="form-input" style="margin:6px;font-size:12px" x-model="modelQuery"
+               aria-label="Search models"
+               placeholder="Search models — name, provider, version…" @keydown.escape="modelPanel = false"
+               @keydown.enter.prevent="filteredModels()[0] && (chooseModel(filteredModels()[0]), modelPanel = false)">
+        <div style="overflow-y:auto;min-height:0;flex:1" role="listbox" aria-label="Models">
+          <template x-for="m in filteredModels()" :key="(m.provider || '') + m.id">
+            <div class="freeco-model-option" role="option" style="padding:5px 10px;font-size:12px;cursor:pointer"
+                 :aria-selected="m.id === currentModel ? 'true' : 'false'"
+                 :style="m.id === currentModel ? 'font-weight:bold;color:var(--accent)' : ''"
+                 @click="chooseModel(m); modelPanel = false" x-text="m.label || m.id"></div>
+          </template>
+          <div class="text-xs text-dim" style="padding:8px 10px" x-show="!filteredModels().length">
+            No model matches. Models whose provider has no key are not listed.
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- Resize handles: bottom-right corner and the left edge -->

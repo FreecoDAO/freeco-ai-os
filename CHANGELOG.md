@@ -28,6 +28,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `channel_send` asks the owner before each message by default. It is now in
   the default `[approval] require_approval` list next to `shell_exec` and
   `browser_run_js`. A config with its own list keeps that list.
+### Fixed
+
+- The chat Browser tab shows the screenshot. It read the wrong key; the
+  daemon sends `image_base64`.
+- The tool list in the prompt names only real tools. `browser_evaluate`,
+  `browser_select`, `shell_background` and other names that do not exist
+  are gone; the real ones (`browser_run_js`, `cron_cancel`,
+  `media_transcribe` and others) have hints.
+- The prompt tells agents to diagnose with their own tools and skills first
+  (`hand_status`, `container_logs`, `crm_api`, `skill_describe`,
+  `sandbox_exec`), and to use the host shell only when none covers it.
+- After a denied approval the agent no longer suggests `auto_approve = true`
+  or `--yolo`. It explains what it wanted and never suggests turning
+  approvals off.
+- New prompt rule: never ask for a password, key, login code or card number
+  in chat, never type a password, never solve a captcha. The owner does
+  those steps and the agent continues after.
+- Browser hand: it needs a Chromium-based browser, not Python or Playwright.
+  The tool list has all 10 browser tools. The login steps in its playbook
+  and system prompt hand the login to the owner instead of typing a
+  password.
+- `docs/comparison.md`: approval gates, the org chart, CRM, accounting and
+  the Manus column now match what ships today.
 
 ## [0.10.0] - 2026-11-21
 
@@ -47,6 +70,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entry whose key is `${GRAPHIFY_KEY}` from the vault. TEST-PLAN.md lists
   every control on the page with the role allow/deny cases.
 
+- Every `agent_delegate` hand-off is a card on the task queue: in progress
+  while it runs, assigned to the agent doing it, linked to its conversation,
+  then completed with the reply or failed with the kind of error. Hand-offs
+  still running when the daemon stopped are marked `interrupted` when it
+  starts again. Before, a hand-off left no row, so it was on no board and a
+  restart lost every trace of it.
+- OFP `send_to_peer` gives up instead of waiting forever: 10 s to connect,
+  10 s for the handshake, 10 min for the remote agent's reply
+  (`send_to_peer_within` sets its own).
 - Agents can be put to sleep. `agent_sleep` stops an agent's background loop
   and scheduled work, so it uses no tokens, until a message or
   `agent_activate` wakes it; the flag survives a restart. Any agent allowed
@@ -109,6 +141,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   patterns are replaced with `[REDACTED:<name|kind>]` in assistant text and
   tool results, and `file_write` / `apply_patch` refuse content containing
   one, telling the agent to read it from env or the vault at runtime.
+- A message from another node over OFP ran as the owner, with every tool the
+  agent had: the node's claimed sender was dropped and no sender means the
+  owner. It now runs as `peer:<node id>`, a guest unless that id is bound to
+  an owner or admin in `[[users]]`, and each one is written to the audit
+  trail as `WireConnect` with the node's id.
 
 ### Added
 
