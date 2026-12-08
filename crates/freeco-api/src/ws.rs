@@ -47,6 +47,137 @@ const DEBOUNCE_MS: u64 = 100;
 /// Flush text buffer when it exceeds this many characters.
 const DEBOUNCE_CHARS: usize = 200;
 
+/// With nothing to show this long after a message, say the agent is on it.
+const ACK_AFTER: Duration = Duration::from_millis(1500);
+
+/// Still nothing this long after a message: say it takes a moment.
+const SLOW_AFTER: Duration = Duration::from_secs(8);
+
+/// Reasoning is sent at most this often.
+const THINKING_EVERY: Duration = Duration::from_millis(500);
+
+/// Progress lines for one streamed turn: a canned acknowledgement while
+/// nothing has arrived yet, and reasoning sent in throttled batches.
+///
+/// No extra model call: the texts are fixed. The first visible text of a
+/// turn could take 25-30 s, and until then the chat only said "Processing...".
+struct TurnProgress {
+    started: tokio::time::Instant,
+    /// 0: none sent, 1: first sent, 2: no more (something real arrived).
+    acks: u8,
+    thinking: String,
+    thinking_due: Option<tokio::time::Instant>,
+}
+
+impl TurnProgress {
+    fn new(now: tokio::time::Instant) -> Self {
+        Self {
+            started: now,
+            acks: 0,
+            thinking: String::new(),
+            thinking_due: None,
+        }
+    }
+
+    /// Note an event. Returns true when the event was taken in here
+    /// (reasoning, sent later in a batch) and must not be forwarded.
+    fn observe(&mut self, event: &StreamEvent, now: tokio::time::Instant) -> bool {
+        match event {
+            StreamEvent::ThinkingDelta { text } => {
+                self.acks = 2;
+                self.thinking.push_str(text);
+                self.thinking_due.get_or_insert(now + THINKING_EVERY);
+                true
+            }
+            StreamEvent::TextDelta { .. }
+            | StreamEvent::ToolUseStart { .. }
+            | StreamEvent::ToolUseEnd { .. }
+            | StreamEvent::ToolExecutionResult { .. } => {
+                self.acks = 2;
+                false
+            }
+            StreamEvent::PhaseChange { phase, .. } if phase == "tool_use" => {
+                self.acks = 2;
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// When something is next due, if anything is.
+    fn next_deadline(&self) -> Option<tokio::time::Instant> {
+        let ack = match self.acks {
+            0 => Some(self.started + ACK_AFTER),
+            1 => Some(self.started + SLOW_AFTER),
+            _ => None,
+        };
+        match (ack, self.thinking_due) {
+            (Some(a), Some(t)) => Some(a.min(t)),
+            (a, t) => a.or(t),
+        }
+    }
+
+    /// Reasoning gathered so far, as one frame.
+    fn take_thinking(&mut self) -> Option<serde_json::Value> {
+        self.thinking_due = None;
+        if self.thinking.is_empty() {
+            return None;
+        }
+        Some(serde_json::json!({
+            "type": "phase",
+            "phase": "thinking",
+            "detail": std::mem::take(&mut self.thinking),
+            "reasoning": true,
+        }))
+    }
+
+    /// The frames due at `now`, in the order to send them.
+    fn take_due(&mut self, now: tokio::time::Instant) -> Vec<serde_json::Value> {
+        let mut out = Vec::new();
+        if self.thinking_due.is_some_and(|due| due <= now) {
+            out.extend(self.take_thinking());
+        }
+        let ack =
+            |detail: &str| serde_json::json!({"type": "phase", "phase": "ack", "detail": detail});
+        if self.acks == 0 && now >= self.started + ACK_AFTER {
+            self.acks = 1;
+            out.push(ack("Working on it..."));
+        }
+        if self.acks == 1 && now >= self.started + SLOW_AFTER {
+            self.acks = 2;
+            out.push(ack("This one takes a moment..."));
+        }
+        out
+    }
+}
+
+/// The progress line shown while a tool runs, in plain words.
+fn tool_progress_label(tool: &str) -> String {
+    let label = match tool {
+        "web_search" => "Searching the web...",
+        "web_fetch" => "Reading a web page...",
+        "crm_api" => "Asking the CRM...",
+        "accounting_api" => "Checking the accounts...",
+        "memory_recall" | "knowledge_query" => "Checking memory...",
+        "memory_store" | "knowledge_add_entity" | "knowledge_add_relation" => "Saving to memory...",
+        "agent_send" | "agent_delegate" => "Asking another agent...",
+        "agent_spawn" | "agent_activate" => "Starting a helper agent...",
+        "file_read" | "file_list" => "Reading files...",
+        "file_write" | "apply_patch" | "create_directory" => "Writing a file...",
+        "shell_exec" | "sandbox_exec" | "exec" => "Running a command...",
+        "image_generate" => "Making an image...",
+        "image_analyze" | "media_describe" => "Looking at the image...",
+        "media_transcribe" | "speech_to_text" => "Listening to the audio...",
+        "text_to_speech" => "Recording the reply...",
+        "task_post" | "task_list" | "task_claim" | "task_complete" => "Checking the task board...",
+        "channel_send" => "Sending the message...",
+        t if t.starts_with("browser_") => "Using the browser...",
+        t if t.starts_with("schedule_") || t.starts_with("cron_") => "Checking the schedule...",
+        _ => return format!("Using {tool}..."),
+    };
+    label.to_string()
+}
+
 // ---------------------------------------------------------------------------
 // Verbose Level
 // ---------------------------------------------------------------------------
@@ -966,9 +1097,13 @@ async fn handle_text_message(
                         let mut is_silent = false;
                         let far_future = tokio::time::Instant::now() + Duration::from_secs(86400);
                         let mut flush_deadline = far_future;
+                        let mut progress = TurnProgress::new(tokio::time::Instant::now());
 
                         loop {
-                            let sleep = tokio::time::sleep_until(flush_deadline);
+                            let wake = progress
+                                .next_deadline()
+                                .map_or(flush_deadline, |d| d.min(flush_deadline));
+                            let sleep = tokio::time::sleep_until(wake);
                             tokio::pin!(sleep);
 
                             tokio::select! {
@@ -992,6 +1127,15 @@ async fn handle_text_message(
                                                 stream_usage = Some(*usage);
                                                 // Don't forward — handled below
                                                 continue;
+                                            }
+
+                                            // Reasoning is batched; anything
+                                            // else first sends what is held.
+                                            if progress.observe(&ev, tokio::time::Instant::now()) {
+                                                continue;
+                                            }
+                                            if let Some(frame) = progress.take_thinking() {
+                                                let _ = send_json(&sender_stream, &frame).await;
                                             }
 
                                             if let StreamEvent::TextDelta { ref text } = ev {
@@ -1029,6 +1173,7 @@ async fn handle_text_message(
                                                             "type": "typing",
                                                             "state": "tool",
                                                             "tool": name,
+                                                            "label": tool_progress_label(name),
                                                         }),
                                                     )
                                                     .await;
@@ -1050,13 +1195,19 @@ async fn handle_text_message(
                                     }
                                 }
                                 _ = &mut sleep => {
-                                    // Timer fired — flush text buffer
-                                    let _ = flush_text_buffer(
-                                        &sender_stream,
-                                        &mut text_buffer,
-                                    )
-                                    .await;
-                                    flush_deadline = far_future;
+                                    let now = tokio::time::Instant::now();
+                                    if flush_deadline <= now {
+                                        // Timer fired — flush text buffer
+                                        let _ = flush_text_buffer(
+                                            &sender_stream,
+                                            &mut text_buffer,
+                                        )
+                                        .await;
+                                        flush_deadline = far_future;
+                                    }
+                                    for frame in progress.take_due(now) {
+                                        let _ = send_json(&sender_stream, &frame).await;
+                                    }
                                 }
                             }
                         }
@@ -1563,12 +1714,19 @@ fn map_stream_event(event: &StreamEvent, verbose: VerboseLevel) -> Option<serde_
                 "is_error": is_error,
             })),
         },
-        StreamEvent::PhaseChange { phase, detail } => Some(serde_json::json!({
-            "type": "phase",
-            "phase": phase,
-            "detail": detail,
-        })),
-        _ => None, // Skip ToolInputDelta, ContentComplete
+        StreamEvent::PhaseChange { phase, detail } => {
+            let mut frame = serde_json::json!({
+                "type": "phase",
+                "phase": phase,
+                "detail": detail,
+            });
+            if phase == "tool_use" {
+                frame["label"] = tool_progress_label(detail.as_deref().unwrap_or("tool")).into();
+            }
+            Some(frame)
+        }
+        // Reasoning is batched by `TurnProgress` before it gets here.
+        _ => None, // Skip ToolInputDelta, ContentComplete, ThinkingDelta
     }
 }
 
@@ -1870,6 +2028,73 @@ pub fn start_ws_cron_broadcaster(kernel: Arc<FreecoKernel>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Nothing for 1.5 s: "Working on it..."; nothing for 8 s: "This one
+    /// takes a moment...". Once real output arrives, no more of either.
+    #[test]
+    fn a_quiet_turn_is_acknowledged_then_marked_slow() {
+        let t0 = tokio::time::Instant::now();
+        let mut p = TurnProgress::new(t0);
+        assert_eq!(p.next_deadline(), Some(t0 + ACK_AFTER));
+        assert!(p.take_due(t0 + Duration::from_millis(500)).is_empty());
+        let first = p.take_due(t0 + ACK_AFTER);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0]["phase"], "ack");
+        assert_eq!(first[0]["detail"], "Working on it...");
+        assert_eq!(p.next_deadline(), Some(t0 + SLOW_AFTER));
+        let second = p.take_due(t0 + SLOW_AFTER);
+        assert_eq!(second[0]["detail"], "This one takes a moment...");
+        assert_eq!(p.next_deadline(), None);
+
+        let mut answered = TurnProgress::new(t0);
+        let text = StreamEvent::TextDelta { text: "Hi".into() };
+        assert!(!answered.observe(&text, t0));
+        assert!(answered.take_due(t0 + SLOW_AFTER).is_empty());
+    }
+
+    /// Reasoning is held and sent in one batch, before the text that
+    /// follows it; it is never forwarded token by token.
+    #[test]
+    fn reasoning_is_batched_and_sent_before_the_reply() {
+        let t0 = tokio::time::Instant::now();
+        let mut p = TurnProgress::new(t0);
+        for part in ["Let me ", "think."] {
+            let ev = StreamEvent::ThinkingDelta { text: part.into() };
+            assert!(p.observe(&ev, t0), "reasoning is held");
+        }
+        assert_eq!(p.next_deadline(), Some(t0 + THINKING_EVERY));
+        let frames = p.take_due(t0 + THINKING_EVERY);
+        assert_eq!(frames.len(), 1, "no acknowledgement once reasoning arrived");
+        assert_eq!(frames[0]["detail"], "Let me think.");
+        assert_eq!(frames[0]["reasoning"], true);
+
+        let ev = StreamEvent::ThinkingDelta {
+            text: "More.".into(),
+        };
+        p.observe(&ev, t0);
+        let text = StreamEvent::TextDelta { text: "Hi".into() };
+        assert!(!p.observe(&text, t0));
+        assert_eq!(p.take_thinking().unwrap()["detail"], "More.");
+        assert!(p.take_thinking().is_none());
+    }
+
+    #[test]
+    fn tool_progress_reads_as_plain_words() {
+        assert_eq!(tool_progress_label("web_search"), "Searching the web...");
+        assert_eq!(tool_progress_label("crm_api"), "Asking the CRM...");
+        assert_eq!(tool_progress_label("agent_send"), "Asking another agent...");
+        assert_eq!(tool_progress_label("browser_click"), "Using the browser...");
+        assert_eq!(tool_progress_label("my_mcp_tool"), "Using my_mcp_tool...");
+        let frame = map_stream_event(
+            &StreamEvent::PhaseChange {
+                phase: "tool_use".into(),
+                detail: Some("web_search".into()),
+            },
+            VerboseLevel::Off,
+        )
+        .unwrap();
+        assert_eq!(frame["label"], "Searching the web...");
+    }
 
     #[test]
     fn test_ws_module_loads() {

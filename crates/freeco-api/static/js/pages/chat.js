@@ -1528,7 +1528,10 @@ function chatPage() {
             var toolTypIdx = this.messages.length - 1;
             var typingMsg = toolTypIdx >= 0 ? this.messages[toolTypIdx] : null;
             if (typingMsg && (typingMsg.thinking || typingMsg.streaming)) {
-              typingMsg.text = 'Using ' + (data.tool || 'tool') + '...';
+              var toolLabel = data.label || ('Using ' + (data.tool || 'tool') + '...');
+              // Text already streamed stays; the tool shows on the progress line.
+              if (typingMsg.thinking) typingMsg.text = toolLabel;
+              typingMsg.progress = toolLabel;
               this.messages.splice(toolTypIdx, 1, typingMsg);
             }
             this._resetTypingTimeout();
@@ -1554,21 +1557,29 @@ function chatPage() {
             } else if (data.phase === 'thinking' && this.thinkingMode === 'stream') {
               // Stream reasoning tokens to a collapsible panel
               if (!phaseMsg._reasoning) phaseMsg._reasoning = '';
-              phaseMsg._reasoning += (data.detail || '') + '\n';
+              // Batched reasoning (reasoning: true) is a run of the same text:
+              // no line break between batches.
+              phaseMsg._reasoning += (data.detail || '') + (data.reasoning ? '' : '\n');
               phaseMsg.text = '<details><summary>Reasoning...</summary>\n\n' + phaseMsg._reasoning + '</details>';
+              phaseMsg.progress = 'Thinking...';
               this.messages.splice(phaseIdx, 1, phaseMsg);
-            } else if (phaseMsg.thinking) {
-              // Only update text on messages still in thinking state (not yet
-              // receiving streamed content) to avoid overwriting accumulated text.
+            } else {
               var phaseDetail;
               if (data.phase === 'tool_use') {
-                phaseDetail = 'Using ' + (data.detail || 'tool') + '...';
+                phaseDetail = data.label || ('Using ' + (data.detail || 'tool') + '...');
               } else if (data.phase === 'thinking') {
                 phaseDetail = 'Thinking...';
               } else {
                 phaseDetail = data.detail || 'Working...';
               }
-              phaseMsg.text = phaseDetail;
+              // Only update text on messages still in thinking state (not yet
+              // receiving streamed content) to avoid overwriting accumulated text.
+              if (phaseMsg.thinking) phaseMsg.text = phaseDetail;
+              // The progress line shows either way: the thinking bubble shows
+              // only dots, and streamed text must stay as it is.
+              if (data.phase === 'tool_use' || data.phase === 'thinking' || data.phase === 'ack') {
+                phaseMsg.progress = phaseDetail;
+              }
               this.messages.splice(phaseIdx, 1, phaseMsg);
             }
           }
@@ -1582,6 +1593,7 @@ function chatPage() {
             if (last.thinking) { last.text = ''; last.thinking = false; }
             // If we already detected a text-based tool call, skip further text
             if (last._toolTextDetected) break;
+            last.progress = '';
             last.text += data.content;
             // Detect function-call patterns streamed as text and convert to tool cards
             var fcIdx = last.text.search(/\w+<\/function[=,>]/);
@@ -1621,7 +1633,17 @@ function chatPage() {
           var lastMsg = tsIdx >= 0 ? this.messages[tsIdx] : null;
           if (lastMsg && lastMsg.streaming) {
             if (!lastMsg.tools) lastMsg.tools = [];
-            lastMsg.tools.push({ id: data.tool + '-' + Date.now(), name: data.tool, running: true, expanded: true, input: '', result: '', is_error: false });
+            // A call already shown from its streamed text gets no second card.
+            var shownFromText = lastMsg.tools.some(function(t) {
+              return t.running && t.name === data.tool && String(t.id).indexOf('-txt-') !== -1 && !t._started;
+            });
+            if (shownFromText) {
+              lastMsg.tools.forEach(function(t) {
+                if (t.running && t.name === data.tool && String(t.id).indexOf('-txt-') !== -1) t._started = true;
+              });
+            } else {
+              lastMsg.tools.push({ id: data.tool + '-' + Date.now(), name: data.tool, running: true, expanded: true, input: '', result: '', is_error: false });
+            }
             this.messages.splice(tsIdx, 1, lastMsg);
           }
           this.scrollToBottom();
@@ -1650,6 +1672,7 @@ function chatPage() {
             for (var ri = lastMsg3.tools.length - 1; ri >= 0; ri--) {
               if (lastMsg3.tools[ri].name === data.tool && lastMsg3.tools[ri].running) {
                 lastMsg3.tools[ri].running = false;
+                lastMsg3.progress = '';
                 // Collapse once finished. Only the step still running stays
                 // open: a long task leaves dozens of these behind, and with
                 // every one expanded the conversation became a scroll through

@@ -2091,6 +2091,8 @@
                         </div>
                         <!-- Normal message content -->
                         <div class="message-bubble" :class="{ 'markdown-body': (msg.role === 'agent' || msg.role === 'system') && !msg.thinking && !msg.isHtml }" x-show="msg.text && msg.text.trim() && !msg.thinking" x-html="highlightSearch(msg.isHtml ? msg.text : ((msg.role === 'agent' || msg.role === 'system') && !msg.thinking ? renderMarkdown(msg.text) : escapeHtml(msg.text)))"></div>
+                        <!-- Live progress while the agent works: acknowledgement, thinking, the running tool -->
+                        <div class="message-progress" x-show="msg.streaming && msg.progress" x-text="msg.progress" style="font-size:12px;color:var(--text-dim);font-style:italic;padding:2px 0"></div>
                         <!-- Inline images from uploads (shown above tool cards) -->
                         <template x-if="msg.images && msg.images.length">
                           <div style="display:flex;flex-wrap:wrap;gap:8px;margin:8px 0">
