@@ -62,7 +62,7 @@ impl DingTalkAdapter {
     ///
     /// DingTalk signature = Base64(HMAC-SHA256(secret, timestamp + "\n" + secret))
     fn compute_signature(secret: &str, timestamp: i64) -> String {
-        use hmac::{Hmac, Mac};
+        use hmac::{Hmac, KeyInit, Mac};
         use sha2::Sha256;
 
         let string_to_sign = format!("{}\n{}", timestamp, secret);

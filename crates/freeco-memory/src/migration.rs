@@ -7,7 +7,7 @@ use rusqlite::Connection;
 /// Current schema version.
 // Must be bumped whenever a migration is added, or the new migration
 // never runs on an existing database.
-const SCHEMA_VERSION: u32 = 16;
+const SCHEMA_VERSION: u32 = 18;
 
 /// Run all migrations to bring the database up to date.
 pub fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
@@ -82,6 +82,14 @@ pub fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
 
     if current_version < 16 {
         migrate_v16(conn)?;
+    }
+
+    if current_version < 17 {
+        migrate_v17(conn)?;
+    }
+
+    if current_version < 18 {
+        migrate_v18(conn)?;
     }
 
     set_schema_version(conn, SCHEMA_VERSION)?;
@@ -966,6 +974,68 @@ fn migrate_v16(conn: &Connection) -> Result<(), rusqlite::Error> {
     Ok(())
 }
 
+/// Version 17: hand-offs on the task queue.
+///
+/// - `task_queue.session_id`: the conversation a handed-off task runs in
+///   (`agent_delegate`). Empty for tasks posted with `task_post`.
+/// - `task_queue.last_error`: why a hand-off failed or was interrupted.
+///
+/// Every step is guarded, so re-running it is harmless.
+fn migrate_v17(conn: &Connection) -> Result<(), rusqlite::Error> {
+    for (column, ddl) in [
+        (
+            "session_id",
+            "ALTER TABLE task_queue ADD COLUMN session_id TEXT DEFAULT ''",
+        ),
+        (
+            "last_error",
+            "ALTER TABLE task_queue ADD COLUMN last_error TEXT DEFAULT ''",
+        ),
+    ] {
+        if !column_exists(conn, "task_queue", column) {
+            conn.execute(ddl, [])?;
+        }
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO migrations (version, applied_at, description) \
+         VALUES (17, datetime('now'), 'Hand-offs on the task queue: session_id, last_error')",
+        [],
+    )?;
+    Ok(())
+}
+
+/// Version 18: permission grants.
+///
+/// One row per "Always allow" the owner clicked: this agent may use this
+/// tool, and for a shell call only commands with this prefix, without being
+/// asked again. An empty `command_prefix` covers the whole tool. Rows are
+/// deleted when the owner revokes them in Settings.
+///
+/// Every step is guarded, so re-running it is harmless.
+fn migrate_v18(conn: &Connection) -> Result<(), rusqlite::Error> {
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS permission_grants (
+            id             TEXT PRIMARY KEY,
+            agent_id       TEXT NOT NULL,
+            tool_name      TEXT NOT NULL,
+            command_prefix TEXT NOT NULL DEFAULT '',
+            created_at     TEXT NOT NULL,
+            created_by     TEXT,
+            UNIQUE (agent_id, tool_name, command_prefix)
+        );
+        CREATE INDEX IF NOT EXISTS idx_grants_agent_tool
+            ON permission_grants(agent_id, tool_name);
+        ",
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO migrations (version, applied_at, description) \
+         VALUES (18, datetime('now'), 'Permission grants: remembered Always allow answers')",
+        [],
+    )?;
+    Ok(())
+}
+
 /// The tenant every pre-existing row belongs to.
 ///
 /// A local install has exactly one, and it keeps the same id across upgrades
@@ -1018,6 +1088,30 @@ mod tests {
         assert!(column_exists(&conn, "teams", "company_id"));
         assert!(column_exists(&conn, "task_queue", "updated_at"));
         assert!(column_exists(&conn, "team_people", "role"));
+    }
+
+    /// v17 links hand-offs to their conversation, on an install already at
+    /// v16 too.
+    #[test]
+    fn v17_adds_handoff_columns_to_the_task_queue() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        conn.pragma_update(None, "user_version", 16).unwrap();
+        run_migrations(&conn).unwrap();
+        assert!(column_exists(&conn, "task_queue", "session_id"));
+        assert!(column_exists(&conn, "task_queue", "last_error"));
+    }
+
+    /// v18 adds the grant table, and an install that was already at v16
+    /// gets it too.
+    #[test]
+    fn v18_adds_permission_grants() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        conn.execute_batch("DROP TABLE permission_grants").unwrap();
+        conn.pragma_update(None, "user_version", 16).unwrap();
+        run_migrations(&conn).unwrap();
+        assert!(column_exists(&conn, "permission_grants", "command_prefix"));
     }
 
     /// Running migrations twice must not fail. Without this, the fix above

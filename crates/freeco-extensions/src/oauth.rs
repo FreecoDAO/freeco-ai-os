@@ -5,7 +5,7 @@
 //! All tokens are stored in the credential vault with `Zeroizing<String>`.
 
 use crate::{ExtensionError, ExtensionResult, OAuthTemplate};
-use rand::RngCore;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
