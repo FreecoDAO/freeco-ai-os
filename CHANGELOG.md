@@ -104,6 +104,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A tool that starts while text is streaming no longer replaces that text in
   the chat bubble, and a tool call shown from streamed text gets no second
   card.
+### Added
+
+- "Allow always" now works. The approve route reads `remember` and stores a
+  permission grant for that agent, tool and command prefix (`git log`, not
+  all of `git`). The next matching call runs without asking. Grants live in
+  a new `permission_grants` table (schema v18; v17 is kept free for PR #52).
+- Read-only shell commands (`ls`, `cat`, `head`, `grep`, `rg`, `find`
+  without `-exec`/`-delete`, and a few more) run without asking. `awk`,
+  `sed`, `xargs` and `env` are not on the list. Git still asks once, because
+  a repository's config can make it run programs. A recursive `grep`, an
+  `rg` that reads hidden or ignored files, and a program named with a path
+  (`./ls`) still ask.
+- A deny list that always asks and is never remembered: interpreters,
+  privilege changes, deleting, the network, paths that hold secrets,
+  commands with shell metacharacters, and `skill_install_github`. The chat
+  cards hide "Allow always" for these.
+- Settings > Approvals lists every grant with a Revoke button
+  (`GET /api/permissions/grants`, `DELETE /api/permissions/grants/{id}`).
+  Storing and revoking a grant is written to the audit log.
+
+### Removed
+
+- `[approval] auto_approve_autonomous`. Nothing ever read it. An old config
+  that sets it still loads; the key is ignored.
 
 ## [0.10.0] - 2026-11-21
 
