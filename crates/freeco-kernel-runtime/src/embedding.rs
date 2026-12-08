@@ -185,7 +185,8 @@ impl EmbeddingDriver for OpenAIEmbeddingDriver {
                     warn!(
                         status,
                         model = %self.model,
-                        "Embedding provider refused the key (no credit or not accepted);                          skipping embeddings for {EMBED_BREAKER_SECS}s and using text recall"
+                        "Embedding provider refused the key (no credit or not accepted); \
+                         skipping embeddings for {EMBED_BREAKER_SECS}s and using text recall"
                     );
                 }
             }

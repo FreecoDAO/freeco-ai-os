@@ -1560,7 +1560,12 @@ function chatPage() {
               // Batched reasoning (reasoning: true) is a run of the same text:
               // no line break between batches.
               phaseMsg._reasoning += (data.detail || '') + (data.reasoning ? '' : '\n');
-              phaseMsg.text = '<details><summary>Reasoning...</summary>\n\n' + phaseMsg._reasoning + '</details>';
+              // The panel leads the bubble until the reply starts; after that
+              // the streamed reply text is never replaced by reasoning.
+              if (!phaseMsg._replyStarted) {
+                phaseMsg.thinking = false;
+                phaseMsg.text = '<details><summary>Reasoning...</summary>\n\n' + phaseMsg._reasoning + '</details>\n\n';
+              }
               phaseMsg.progress = 'Thinking...';
               this.messages.splice(phaseIdx, 1, phaseMsg);
             } else {
@@ -1594,6 +1599,7 @@ function chatPage() {
             // If we already detected a text-based tool call, skip further text
             if (last._toolTextDetected) break;
             last.progress = '';
+            last._replyStarted = true;
             last.text += data.content;
             // Detect function-call patterns streamed as text and convert to tool cards
             var fcIdx = last.text.search(/\w+<\/function[=,>]/);
