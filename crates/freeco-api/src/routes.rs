@@ -1076,6 +1076,26 @@ pub async fn kill_agent(
         }
     };
 
+    // The protected assistant is never deleted, here as in uninstall: this is
+    // the route the dashboard's old Stop buttons called. Pausing is what was
+    // meant, and the error says so.
+    if let Some(name) = state.kernel.registry.get(agent_id).map(|e| e.name.clone()) {
+        if freeco_kernel::kernel::is_protected_agent(&name) {
+            return (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "error": format!(
+                        "{name} is the entry point and holds your accumulated context, \
+                         so it cannot be deleted. Pause it instead; it can be resumed."
+                    ),
+                    "agent": name,
+                    "protected": true,
+                    "instead": "POST /api/agents/{id}/pause",
+                })),
+            );
+        }
+    }
+
     match state.kernel.kill_agent(agent_id) {
         Ok(()) => (
             StatusCode::OK,
@@ -1088,6 +1108,295 @@ pub async fn kill_agent(
                 Json(serde_json::json!({"error": "Agent not found or already terminated"})),
             )
         }
+    }
+}
+
+/// POST /api/agents/{id}/pause — Stop sign: stop the running turn and pause
+/// the agent. The agent, its conversations and its memory are kept; it is
+/// marked Suspended and comes back with `POST /api/agents/{id}/resume` (or
+/// the next message to it). Deleting is a separate, confirmed action.
+pub async fn pause_agent(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let agent_id: AgentId = match id.parse() {
+        Ok(id) => id,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": "Invalid agent ID"})),
+            );
+        }
+    };
+    match state.kernel.pause_agent(agent_id) {
+        Ok(name) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "status": "paused",
+                "agent": name,
+                "agent_id": id,
+                "state": "Suspended",
+            })),
+        ),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": format!("{e}")})),
+        ),
+    }
+}
+
+/// POST /api/agents/{id}/resume — Undo a pause: the agent is Running again
+/// and its background work and schedules restart.
+pub async fn resume_agent(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let agent_id: AgentId = match id.parse() {
+        Ok(id) => id,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": "Invalid agent ID"})),
+            );
+        }
+    };
+    match state.kernel.activate_agent(agent_id) {
+        Ok(name) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "status": "resumed",
+                "agent": name,
+                "agent_id": id,
+                "state": "Running",
+            })),
+        ),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": format!("{e}")})),
+        ),
+    }
+}
+
+/// Body of `POST /api/agents/{id}/pending`.
+#[derive(Debug, serde::Deserialize)]
+pub struct PendingMessageRequest {
+    pub message: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// Files uploaded with it. They are put in the agent's workspace and
+    /// named in the message, as for any message.
+    #[serde(default)]
+    pub attachments: Vec<AttachmentRef>,
+}
+
+/// Query of the pending-message list and cancel routes.
+#[derive(Debug, serde::Deserialize)]
+pub struct PendingQuery {
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+/// The conversation a pending-message call is about: the one named, if it is
+/// this agent's, else the agent's current one.
+fn pending_session(
+    state: &AppState,
+    agent_id: AgentId,
+    session_id: Option<&str>,
+) -> Result<freeco_types::agent::SessionId, (StatusCode, Json<serde_json::Value>)> {
+    let current = state
+        .kernel
+        .registry
+        .get(agent_id)
+        .map(|e| e.session_id)
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"error": "Agent not found"})),
+            )
+        })?;
+    let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(current);
+    };
+    let sid = uuid::Uuid::parse_str(sid)
+        .map(freeco_types::agent::SessionId)
+        .map_err(|_| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": "Invalid session_id"})),
+            )
+        })?;
+    match state.kernel.memory.get_session(sid) {
+        Ok(Some(s)) if s.agent_id != agent_id => Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "That conversation belongs to a different agent"})),
+        )),
+        _ => Ok(sid),
+    }
+}
+
+/// POST /api/agents/{id}/pending — A message sent while the agent is still
+/// answering in that conversation.
+///
+/// It joins the running turn at its next step (after the current tool call
+/// or model reply) and is kept on the server meanwhile, so switching screens
+/// or reloading does not lose it. If the turn ends without taking it, it is
+/// sent as the next turn. With no turn running nothing is kept and the
+/// answer is `idle`: the caller sends the message normally.
+pub async fn post_pending_message(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<PendingMessageRequest>,
+) -> impl IntoResponse {
+    let agent_id: AgentId = match id.parse() {
+        Ok(id) => id,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": "Invalid agent ID"})),
+            );
+        }
+    };
+    if state.frozen.load(std::sync::atomic::Ordering::Relaxed) {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(
+                serde_json::json!({"error": "System is frozen (emergency stop). Unfreeze to resume."}),
+            ),
+        );
+    }
+    if req.message.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "Empty message"})),
+        );
+    }
+    if req.message.len() > MAX_MESSAGE_BYTES {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(serde_json::json!({"error": "Message too large (max 16 MB)"})),
+        );
+    }
+    let session_id = match pending_session(&state, agent_id, req.session_id.as_deref()) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    if !state.kernel.is_conversation_busy(session_id) {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({"status": "idle", "session_id": session_id.0.to_string()})),
+        );
+    }
+
+    let text = stage_long_message(&state.kernel, agent_id, &req.message);
+    let text = match stage_attachments(&state.kernel, agent_id, &req.attachments) {
+        Some(note) => format!("{text}{note}"),
+        None => text,
+    };
+    let pending = freeco_kernel_runtime::mid_turn::push(agent_id, session_id, &text);
+
+    // What the running turn does not take -- it ended first, or this agent
+    // does not run through the agent loop -- goes in as the next turn once
+    // the conversation is free. Taken or cancelled meanwhile: nothing to do.
+    let kernel = state.kernel.clone();
+    let frozen = state.frozen.clone();
+    let msg_id = pending.id;
+    tokio::spawn(async move {
+        while kernel.is_conversation_busy(session_id) {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        let Some(m) = freeco_kernel_runtime::mid_turn::take(session_id, msg_id) else {
+            return;
+        };
+        if frozen.load(std::sync::atomic::Ordering::Relaxed) {
+            tracing::warn!(agent = %agent_id, "Emergency stop: a queued message was not sent");
+            return;
+        }
+        let handle: Arc<dyn KernelHandle> = kernel.clone() as Arc<dyn KernelHandle>;
+        if let Err(e) = kernel
+            .send_message_in_session_from(
+                agent_id,
+                session_id,
+                &m.text,
+                Some(handle),
+                None,
+                None,
+                None,
+            )
+            .await
+        {
+            tracing::warn!(agent = %agent_id, "A queued message failed: {e}");
+        }
+    });
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "status": "pending",
+            "session_id": session_id.0.to_string(),
+            "pending": pending,
+        })),
+    )
+}
+
+/// GET /api/agents/{id}/pending?session_id= — Messages still waiting for the
+/// running turn of a conversation, so a reloaded chat shows them.
+pub async fn list_pending_messages(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(q): Query<PendingQuery>,
+) -> impl IntoResponse {
+    let agent_id: AgentId = match id.parse() {
+        Ok(id) => id,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": "Invalid agent ID"})),
+            );
+        }
+    };
+    let session_id = match pending_session(&state, agent_id, q.session_id.as_deref()) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "session_id": session_id.0.to_string(),
+            "busy": state.kernel.is_conversation_busy(session_id),
+            "pending": freeco_kernel_runtime::mid_turn::list(session_id),
+        })),
+    )
+}
+
+/// DELETE /api/agents/{id}/pending/{msg_id}?session_id= — Cancel a waiting
+/// message. 404 when the running turn already took it.
+pub async fn cancel_pending_message(
+    State(state): State<Arc<AppState>>,
+    Path((id, msg_id)): Path<(String, u64)>,
+    Query(q): Query<PendingQuery>,
+) -> impl IntoResponse {
+    let agent_id: AgentId = match id.parse() {
+        Ok(id) => id,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": "Invalid agent ID"})),
+            );
+        }
+    };
+    let session_id = match pending_session(&state, agent_id, q.session_id.as_deref()) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    match freeco_kernel_runtime::mid_turn::take(session_id, msg_id) {
+        Some(m) => (
+            StatusCode::OK,
+            Json(serde_json::json!({"status": "cancelled", "pending": m})),
+        ),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "Already taken into the turn, or not found"})),
+        ),
     }
 }
 
