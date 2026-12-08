@@ -30,6 +30,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   password.
 - `docs/comparison.md`: approval gates, the org chart, CRM, accounting and
   the Manus column now match what ships today.
+### Added
+
+- The Concierge has a real toolbox: web search, the browser tools, the CRM
+  (`crm_api`), the books (`accounting_api`, read-only), `sandbox_exec`,
+  `hand_list` and `hand_status`, schedules (`schedule_*`), the knowledge
+  graph, `channel_send` and `agent_delegate`. It still has no host shell
+  and no admin tools: no `hand_activate`, no `container_*`, no
+  `agent_spawn`, no provider keys, no skill installs. It has no
+  `skill_execute`, because shell and Python skills run on the host. It has
+  no `cron_create`, because cron delivery can write any host file and
+  message anyone without the `channel_send` approval.
+- The CRM, accounting, OmniRoute and browser hand playbooks are bundled
+  skills (`hand-crm`, `hand-accounting`, `hand-omniroute`, `hand-browser`).
+  Every agent can read them with `skill_describe`, not only the hand's own
+  agent. They are the same files the hands use.
+
+### Changed
+
+- `channel_send` asks the owner before each message by default. It is now in
+  the default `[approval] require_approval` list next to `shell_exec` and
+  `browser_run_js`. A config with its own list keeps that list.
 
 ## [0.10.0] - 2026-11-21
 

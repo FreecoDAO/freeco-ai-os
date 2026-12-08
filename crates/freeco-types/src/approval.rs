@@ -311,11 +311,11 @@ pub struct ApprovalResponse {
 #[serde(default)]
 pub struct ApprovalPolicy {
     /// Tools that always require approval.
-    /// Default: `["shell_exec", "browser_run_js"]`.
+    /// Default: `["shell_exec", "browser_run_js", "channel_send"]`.
     ///
     /// Accepts either a list of tool names or a boolean shorthand:
     /// - `require_approval = false` → empty list (no tools require approval)
-    /// - `require_approval = true`  → the default set (`shell_exec`, `browser_run_js`)
+    /// - `require_approval = true`  → the default set (`shell_exec`, `browser_run_js`, `channel_send`)
     #[serde(deserialize_with = "deserialize_require_approval")]
     pub require_approval: Vec<String>,
     /// Timeout in seconds before the request auto-denies.
@@ -332,8 +332,14 @@ pub struct ApprovalPolicy {
 ///
 /// `browser_run_js` runs agent-written code inside a real browser, next to
 /// `shell_exec` on the host; both get a human in the loop by default.
+/// `channel_send` speaks for the owner to other people, and a sent message
+/// cannot be recalled, so the owner sees each one first.
 pub fn default_require_approval() -> Vec<String> {
-    vec!["shell_exec".to_string(), "browser_run_js".to_string()]
+    vec![
+        "shell_exec".to_string(),
+        "browser_run_js".to_string(),
+        "channel_send".to_string(),
+    ]
 }
 
 impl Default for ApprovalPolicy {
@@ -696,7 +702,11 @@ mod tests {
         assert!(policy.validate().is_ok());
         assert_eq!(
             policy.require_approval,
-            vec!["shell_exec".to_string(), "browser_run_js".to_string()]
+            vec![
+                "shell_exec".to_string(),
+                "browser_run_js".to_string(),
+                "channel_send".to_string()
+            ]
         );
         assert_eq!(policy.timeout_secs, DEFAULT_TIMEOUT_SECS);
         assert!(!policy.auto_approve_autonomous);
@@ -726,7 +736,7 @@ mod tests {
         let policy: ApprovalPolicy = serde_json::from_str(r#"{"require_approval": true}"#).unwrap();
         assert_eq!(
             policy.require_approval,
-            vec!["shell_exec", "browser_run_js"]
+            vec!["shell_exec", "browser_run_js", "channel_send"]
         );
     }
 
