@@ -15,10 +15,37 @@ const MAX_PENDING_PER_AGENT: usize = 5;
 const MAX_RECENT_APPROVALS: usize = 100;
 
 /// Manages approval requests with oneshot channels for blocking resolution.
+///
+/// A turn that waits too long for an answer is parked: the agent loop stops
+/// waiting, but the request stays open for the owner. A pending request
+/// whose waiter is gone is "parked". When the agent asks for the same action
+/// again it takes over the parked request instead of opening a second one,
+/// and an answer given while nobody waited is kept for that next ask.
 pub struct ApprovalManager {
     pending: DashMap<Uuid, PendingRequest>,
     recent: std::sync::Mutex<VecDeque<ApprovalRecord>>,
     policy: std::sync::RwLock<ApprovalPolicy>,
+    /// Answers given to parked requests, waiting for the agent to ask again.
+    late: std::sync::Mutex<Vec<LateDecision>>,
+}
+
+/// An answer to a parked request.
+struct LateDecision {
+    request: ApprovalRequest,
+    decision: ApprovalDecision,
+}
+
+/// When a request stops being valid: its own timeout after it was made.
+fn expires_at(req: &ApprovalRequest) -> chrono::DateTime<Utc> {
+    let secs = i64::try_from(req.timeout_secs).unwrap_or(i64::MAX);
+    chrono::Duration::try_seconds(secs)
+        .and_then(|d| req.requested_at.checked_add_signed(d))
+        .unwrap_or(chrono::DateTime::<Utc>::MAX_UTC)
+}
+
+/// Two requests ask for the same action by the same agent.
+fn same_action(a: &ApprovalRequest, b: &ApprovalRequest) -> bool {
+    a.agent_id == b.agent_id && a.tool_name == b.tool_name && a.action_summary == b.action_summary
 }
 
 struct PendingRequest {
@@ -40,6 +67,7 @@ impl ApprovalManager {
             pending: DashMap::new(),
             recent: std::sync::Mutex::new(VecDeque::new()),
             policy: std::sync::RwLock::new(policy),
+            late: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -51,29 +79,70 @@ impl ApprovalManager {
 
     /// Submit an approval request. Returns a future that resolves when approved/denied/timed out.
     pub async fn request_approval(&self, req: ApprovalRequest) -> ApprovalDecision {
-        // Check per-agent pending limit
-        let agent_pending = self
-            .pending
-            .iter()
-            .filter(|r| r.value().request.agent_id == req.agent_id)
-            .count();
-        if agent_pending >= MAX_PENDING_PER_AGENT {
-            warn!(agent_id = %req.agent_id, "Approval request rejected: too many pending");
-            return ApprovalDecision::Denied;
+        self.prune_parked();
+
+        // The owner already answered this while the turn was parked.
+        if let Some(decision) = self.take_late_decision(&req) {
+            info!(agent_id = %req.agent_id, tool = %req.tool_name, ?decision, "Using the answer given while parked");
+            return decision;
         }
 
-        let timeout = std::time::Duration::from_secs(req.timeout_secs);
-        let id = req.id;
-        let req_for_timeout = req.clone();
-
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.pending.insert(
-            id,
-            PendingRequest {
-                request: req,
-                sender: tx,
-            },
-        );
+
+        // The same action is still open from a parked turn: wait on that
+        // request rather than showing the owner a second one.
+        let parked_id = self
+            .pending
+            .iter()
+            .find(|r| r.value().sender.is_closed() && same_action(&r.value().request, &req))
+            .map(|r| *r.key());
+        let mut tx = Some(tx);
+        let mut adopted = None;
+        if let Some(pid) = parked_id {
+            if let Some(mut entry) = self.pending.get_mut(&pid) {
+                if let Some(sender) = tx.take() {
+                    entry.sender = sender;
+                }
+                let left = (expires_at(&entry.request) - Utc::now())
+                    .to_std()
+                    .unwrap_or_default();
+                adopted = Some((pid, left, entry.request.clone()));
+            }
+        }
+
+        let (id, timeout, req_for_timeout) = match (adopted, tx) {
+            (Some(found), _) => {
+                info!(request_id = %found.0, "Waiting again on a parked approval request");
+                found
+            }
+            (None, None) => return ApprovalDecision::Denied,
+            (None, Some(tx)) => {
+                // Check per-agent pending limit. Parked requests do not count:
+                // nobody is held up by them, and they expire on their own.
+                let agent_pending = self
+                    .pending
+                    .iter()
+                    .filter(|r| {
+                        r.value().request.agent_id == req.agent_id && !r.value().sender.is_closed()
+                    })
+                    .count();
+                if agent_pending >= MAX_PENDING_PER_AGENT {
+                    warn!(agent_id = %req.agent_id, "Approval request rejected: too many pending");
+                    return ApprovalDecision::Denied;
+                }
+                let timeout = std::time::Duration::from_secs(req.timeout_secs);
+                let id = req.id;
+                let req_for_timeout = req.clone();
+                self.pending.insert(
+                    id,
+                    PendingRequest {
+                        request: req,
+                        sender: tx,
+                    },
+                );
+                (id, timeout, req_for_timeout)
+            }
+        };
 
         info!(request_id = %id, "Approval request submitted, waiting for resolution");
 
@@ -116,8 +185,17 @@ impl ApprovalManager {
                     response.decided_by.clone(),
                     response.decided_at,
                 );
-                // Send decision to waiting agent (ignore error if receiver dropped)
-                let _ = pending.sender.send(decision);
+                // Send the decision to the waiting agent. When nobody waits
+                // (the turn was parked), keep it for the agent's next ask.
+                if pending.sender.send(decision).is_err() {
+                    self.late
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(LateDecision {
+                            request: pending.request,
+                            decision,
+                        });
+                }
                 info!(request_id = %request_id, ?decision, "Approval request resolved");
                 Ok(response)
             }
@@ -127,10 +205,18 @@ impl ApprovalManager {
 
     /// List all pending requests (for API/dashboard display).
     pub fn list_pending(&self) -> Vec<ApprovalRequest> {
+        self.prune_parked();
         self.pending
             .iter()
             .map(|r| r.value().request.clone())
             .collect()
+    }
+
+    /// One pending request, if it is still waiting.
+    pub fn pending_request(&self, request_id: Uuid) -> Option<ApprovalRequest> {
+        self.pending
+            .get(&request_id)
+            .map(|r| r.value().request.clone())
     }
 
     /// List recent non-pending approvals, newest first.
@@ -166,6 +252,35 @@ impl ApprovalManager {
             "web_fetch" | "browser_navigate" => RiskLevel::Medium,
             _ => RiskLevel::Low,
         }
+    }
+
+    /// Drop parked requests and kept answers once their own timeout has
+    /// passed. A waiting request times out by itself; a parked one has
+    /// nobody left to time it out.
+    fn prune_parked(&self) {
+        let now = Utc::now();
+        let expired: Vec<Uuid> = self
+            .pending
+            .iter()
+            .filter(|r| r.value().sender.is_closed() && expires_at(&r.value().request) <= now)
+            .map(|r| *r.key())
+            .collect();
+        for id in expired {
+            if let Some((_, pending)) = self.pending.remove_if(&id, |_, p| p.sender.is_closed()) {
+                self.push_recent(pending.request, ApprovalDecision::TimedOut, None, now);
+            }
+        }
+        self.late
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|l| expires_at(&l.request) > now);
+    }
+
+    /// Take the answer given to a parked request for the same action.
+    fn take_late_decision(&self, req: &ApprovalRequest) -> Option<ApprovalDecision> {
+        let mut late = self.late.lock().unwrap_or_else(|e| e.into_inner());
+        let idx = late.iter().position(|l| same_action(&l.request, req))?;
+        Some(late.remove(idx).decision)
     }
 
     fn push_recent(
@@ -215,6 +330,7 @@ mod tests {
             risk_level: RiskLevel::High,
             requested_at: Utc::now(),
             timeout_secs,
+            remember_prefix: None,
         }
     }
 
@@ -227,6 +343,7 @@ mod tests {
         let mgr = default_manager();
         assert!(mgr.requires_approval("shell_exec"));
         assert!(mgr.requires_approval("browser_run_js"));
+        assert!(mgr.requires_approval("channel_send"));
         assert!(!mgr.requires_approval("browser_read_page"));
         assert!(!mgr.requires_approval("file_read"));
     }
@@ -244,7 +361,6 @@ mod tests {
         let policy = ApprovalPolicy {
             require_approval: vec!["file_write".to_string(), "file_delete".to_string()],
             timeout_secs: 30,
-            auto_approve_autonomous: false,
             auto_approve: false,
         };
         let mgr = ApprovalManager::new(policy);
@@ -327,7 +443,6 @@ mod tests {
         let new_policy = ApprovalPolicy {
             require_approval: vec!["file_write".to_string()],
             timeout_secs: 120,
-            auto_approve_autonomous: true,
             auto_approve: false,
         };
         mgr.update_policy(new_policy);
@@ -337,7 +452,6 @@ mod tests {
 
         let policy = mgr.policy();
         assert_eq!(policy.timeout_secs, 120);
-        assert!(policy.auto_approve_autonomous);
     }
 
     // -----------------------------------------------------------------------
@@ -480,7 +594,11 @@ mod tests {
         let policy = mgr.policy();
         assert_eq!(
             policy.require_approval,
-            vec!["shell_exec".to_string(), "browser_run_js".to_string()]
+            vec![
+                "shell_exec".to_string(),
+                "browser_run_js".to_string(),
+                "channel_send".to_string()
+            ]
         );
         // Four hours, not sixty seconds. A minute was long enough only if the
         // user happened to be watching the screen at that moment; otherwise
@@ -495,6 +613,106 @@ mod tests {
             policy.timeout_secs >= 3600,
             "an approval must outlive a coffee break"
         );
-        assert!(!policy.auto_approve_autonomous);
+    }
+
+    // -----------------------------------------------------------------------
+    // parked turns
+    // -----------------------------------------------------------------------
+
+    /// Stop waiting the way the agent loop does when it parks a turn.
+    async fn park(mgr: &ApprovalManager, req: ApprovalRequest) {
+        let waited = tokio::time::timeout(
+            std::time::Duration::from_millis(20),
+            mgr.request_approval(req),
+        )
+        .await;
+        assert!(waited.is_err(), "the request should still be open");
+    }
+
+    #[tokio::test]
+    async fn a_parked_request_stays_open_and_its_late_answer_is_used() {
+        let mgr = default_manager();
+        park(&mgr, make_request("agent-1", "shell_exec", 300)).await;
+
+        let pending = mgr.list_pending();
+        assert_eq!(pending.len(), 1, "the owner still sees the request");
+        mgr.resolve(pending[0].id, ApprovalDecision::Approved, None)
+            .unwrap();
+
+        // The agent asks again for the same action and gets the answer at once.
+        let again = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            mgr.request_approval(make_request("agent-1", "shell_exec", 300)),
+        )
+        .await
+        .expect("no new wait");
+        assert_eq!(again, ApprovalDecision::Approved);
+
+        // The answer is used once.
+        park(&mgr, make_request("agent-1", "shell_exec", 300)).await;
+        assert_eq!(mgr.list_pending().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn asking_again_takes_over_the_parked_request() {
+        let mgr = Arc::new(default_manager());
+        park(&mgr, make_request("agent-1", "shell_exec", 300)).await;
+        let parked_id = mgr.list_pending()[0].id;
+
+        let waiter = {
+            let mgr = Arc::clone(&mgr);
+            tokio::spawn(async move {
+                mgr.request_approval(make_request("agent-1", "shell_exec", 300))
+                    .await
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+        let pending = mgr.list_pending();
+        assert_eq!(pending.len(), 1, "no second card for the same action");
+        assert_eq!(pending[0].id, parked_id);
+
+        mgr.resolve(parked_id, ApprovalDecision::Denied, None)
+            .unwrap();
+        assert_eq!(waiter.await.unwrap(), ApprovalDecision::Denied);
+    }
+
+    #[tokio::test]
+    async fn parked_requests_do_not_fill_the_pending_limit() {
+        let mgr = Arc::new(default_manager());
+        for n in 0..MAX_PENDING_PER_AGENT {
+            let mut req = make_request("agent-1", "shell_exec", 300);
+            req.action_summary = format!("action {n}");
+            park(&mgr, req).await;
+        }
+
+        let waiter = {
+            let mgr = Arc::clone(&mgr);
+            tokio::spawn(async move {
+                mgr.request_approval(make_request("agent-1", "shell_exec", 300))
+                    .await
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let fresh = mgr
+            .list_pending()
+            .into_iter()
+            .find(|r| r.action_summary == "test action")
+            .expect("the new request was accepted");
+        mgr.resolve(fresh.id, ApprovalDecision::Approved, None)
+            .unwrap();
+        assert_eq!(waiter.await.unwrap(), ApprovalDecision::Approved);
+    }
+
+    #[tokio::test]
+    async fn a_parked_request_expires_at_its_own_timeout() {
+        let mgr = default_manager();
+        let mut req = make_request("agent-1", "shell_exec", 60);
+        req.requested_at = Utc::now() - chrono::Duration::try_seconds(120).unwrap();
+        park(&mgr, req).await;
+
+        assert!(mgr.list_pending().is_empty());
+        let recent = mgr.list_recent(1);
+        assert_eq!(recent[0].decision, ApprovalDecision::TimedOut);
     }
 }

@@ -189,7 +189,11 @@ impl ClaudeCodeDriver {
         };
         cmd.arg("-p").arg("--output-format");
         if streaming {
-            cmd.arg("stream-json").arg("--verbose");
+            // Partial messages: the reply arrives token by token as
+            // `stream_event` lines instead of one whole message at the end.
+            cmd.arg("stream-json")
+                .arg("--verbose")
+                .arg("--include-partial-messages");
         } else {
             cmd.arg("json");
         }
@@ -514,6 +518,26 @@ struct ClaudeUsage {
     input_tokens: u64,
     #[serde(default)]
     output_tokens: u64,
+    #[serde(default)]
+    cache_read_input_tokens: u64,
+    #[serde(default)]
+    cache_creation_input_tokens: u64,
+}
+
+impl ClaudeUsage {
+    /// The whole prompt counts as input, cached or not.
+    ///
+    /// The CLI reports only the uncached remainder as `input_tokens` (often
+    /// 2), so usage, cost and context pressure read a 60k-token prompt as
+    /// nearly empty.
+    fn token_usage(&self) -> TokenUsage {
+        TokenUsage {
+            input_tokens: self.input_tokens
+                + self.cache_read_input_tokens
+                + self.cache_creation_input_tokens,
+            output_tokens: self.output_tokens,
+        }
+    }
 }
 
 /// A single content block inside an `assistant` stream-json event.
@@ -557,6 +581,185 @@ struct ClaudeStreamEvent {
     /// Set on a `result` event that reports a failure ("Not logged in").
     #[serde(default)]
     is_error: bool,
+    /// The API event wrapped by a `stream_event` line (partial messages).
+    #[serde(default)]
+    event: Option<serde_json::Value>,
+}
+
+/// Turns the CLI's stream-json lines into stream events, in order.
+///
+/// Kept apart from the process handling so the order of what reaches the
+/// chat can be tested without a CLI.
+struct StreamParser {
+    full_text: String,
+    error_result: Option<String>,
+    usage: TokenUsage,
+    /// Text arrived as partial deltas since the last whole `assistant`
+    /// message, which then repeats it and must not be sent again.
+    partial_text: bool,
+    /// Where the search for the next `<function=` call starts.
+    scan_from: usize,
+    /// Tool calls announced so far.
+    tools_announced: usize,
+    /// Tools the agent holds; a call to anything else is not announced.
+    tool_names: Vec<String>,
+}
+
+const FUNCTION_TAG: &str = "<function=";
+
+impl StreamParser {
+    fn new(request: &CompletionRequest) -> Self {
+        Self {
+            full_text: String::new(),
+            error_result: None,
+            usage: TokenUsage::default(),
+            partial_text: false,
+            scan_from: 0,
+            tools_announced: 0,
+            tool_names: request.tools.iter().map(|t| t.name.clone()).collect(),
+        }
+    }
+
+    /// The events one line of CLI output produces.
+    fn feed(&mut self, line: &str) -> Vec<StreamEvent> {
+        let mut out = Vec::new();
+        let event = match serde_json::from_str::<ClaudeStreamEvent>(line) {
+            Ok(event) => event,
+            Err(e) => {
+                // Not valid JSON — treat as raw text
+                warn!(line = %line, error = %e, "Non-JSON line from Claude CLI");
+                self.push_text(line.to_string(), &mut out);
+                return out;
+            }
+        };
+        match event.r#type.as_str() {
+            "stream_event" => {
+                let Some(inner) = event.event.as_ref() else {
+                    return out;
+                };
+                if inner.get("type").and_then(|t| t.as_str()) != Some("content_block_delta") {
+                    return out;
+                }
+                let delta = inner.get("delta");
+                let field = |name: &str| {
+                    delta
+                        .and_then(|d| d.get(name))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string()
+                };
+                match delta.and_then(|d| d.get("type")).and_then(|t| t.as_str()) {
+                    Some("text_delta") => {
+                        let text = field("text");
+                        if !text.is_empty() {
+                            self.partial_text = true;
+                            self.push_text(text, &mut out);
+                        }
+                    }
+                    Some("thinking_delta") => {
+                        let text = field("thinking");
+                        if !text.is_empty() {
+                            out.push(StreamEvent::ThinkingDelta { text });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "content" | "text" | "assistant" | "content_block_delta" => {
+                // Older CLI: flat `content` string.
+                // CLI ≥2.x (type=assistant): text is nested in
+                // `message.content[].text`; the flat `content`
+                // field is absent or null.
+                if event.r#type == "assistant" && std::mem::take(&mut self.partial_text) {
+                    // Already sent delta by delta.
+                    return out;
+                }
+                let chunk = event.content.clone().unwrap_or_default();
+                let nested: String = event
+                    .message
+                    .as_ref()
+                    .map(|msg| {
+                        msg.content
+                            .iter()
+                            .filter(|b| b.block_type == "text")
+                            .map(|b| b.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join("")
+                    })
+                    .unwrap_or_default();
+                let text_chunk = if !chunk.is_empty() { chunk } else { nested };
+                if !text_chunk.is_empty() {
+                    self.push_text(text_chunk, &mut out);
+                }
+            }
+            "result" | "done" | "complete" => {
+                // A failure ("Not logged in") is the error,
+                // not the reply: keep it out of the chat text.
+                if event.is_error {
+                    self.error_result = event.result.clone();
+                    return out;
+                }
+                if let Some(ref result) = event.result {
+                    if self.full_text.is_empty() && !result.is_empty() {
+                        self.push_text(result.clone(), &mut out);
+                    }
+                }
+                if let Some(usage) = event.usage {
+                    self.usage = usage.token_usage();
+                }
+            }
+            _ => {
+                // Unknown event type — try content field as fallback
+                if let Some(content) = event.content {
+                    self.push_text(content, &mut out);
+                }
+            }
+        }
+        out
+    }
+
+    /// Add reply text, then announce any tool call it completes.
+    fn push_text(&mut self, text: String, out: &mut Vec<StreamEvent>) {
+        self.full_text.push_str(&text);
+        out.push(StreamEvent::TextDelta { text });
+        self.announce_tools(out);
+    }
+
+    /// `<function=NAME>` written so far becomes a tool start, so the chat
+    /// shows "Using NAME..." while the call is still being written instead
+    /// of after the whole reply.
+    fn announce_tools(&mut self, out: &mut Vec<StreamEvent>) {
+        loop {
+            let rest = &self.full_text[self.scan_from..];
+            let Some(at) = rest.find(FUNCTION_TAG) else {
+                // Keep a tag cut off by the end of this delta in reach of
+                // the next search.
+                let mut from = self.full_text.len().saturating_sub(FUNCTION_TAG.len());
+                while !self.full_text.is_char_boundary(from) {
+                    from -= 1;
+                }
+                self.scan_from = self.scan_from.max(from);
+                return;
+            };
+            let name_start = self.scan_from + at + FUNCTION_TAG.len();
+            let Some(len) = self.full_text[name_start..].find('>') else {
+                // The name is not finished yet.
+                self.scan_from += at;
+                return;
+            };
+            let name = self.full_text[name_start..name_start + len]
+                .trim()
+                .to_string();
+            self.scan_from = name_start + len + 1;
+            if self.tool_names.contains(&name) {
+                self.tools_announced += 1;
+                out.push(StreamEvent::ToolUseStart {
+                    id: format!("cc-tool-{}", self.tools_announced),
+                    name,
+                });
+            }
+        }
+    }
 }
 
 /// The message for a failed CLI run, from whatever the CLI said.
@@ -721,10 +924,7 @@ impl LlmDriver for ClaudeCodeDriver {
                 content,
                 stop_reason,
                 tool_calls,
-                usage: TokenUsage {
-                    input_tokens: usage.input_tokens,
-                    output_tokens: usage.output_tokens,
-                },
+                usage: usage.token_usage(),
             });
         }
 
@@ -770,12 +970,9 @@ impl LlmDriver for ClaudeCodeDriver {
         let reader = tokio::io::BufReader::new(stdout);
         let mut lines = reader.lines();
 
-        let mut full_text = String::new();
-        let mut error_result: Option<String> = None;
-        let mut final_usage = TokenUsage {
-            input_tokens: 0,
-            output_tokens: 0,
-        };
+        let mut parser = StreamParser::new(&request);
+        let started = std::time::Instant::now();
+        let mut first_text_ms: Option<u64> = None;
 
         let timeout_duration = std::time::Duration::from_secs(self.message_timeout_secs);
         let stream_result = tokio::time::timeout(timeout_duration, async {
@@ -783,82 +980,30 @@ impl LlmDriver for ClaudeCodeDriver {
                 if line.trim().is_empty() {
                     continue;
                 }
-
-                match serde_json::from_str::<ClaudeStreamEvent>(&line) {
-                    Ok(event) => {
-                        match event.r#type.as_str() {
-                            "content" | "text" | "assistant" | "content_block_delta" => {
-                                // Older CLI: flat `content` string.
-                                // CLI ≥2.x (type=assistant): text is nested in
-                                // `message.content[].text`; the flat `content`
-                                // field is absent or null.
-                                let chunk = event.content.clone().unwrap_or_default();
-                                let nested: String = event
-                                    .message
-                                    .as_ref()
-                                    .map(|msg| {
-                                        msg.content
-                                            .iter()
-                                            .filter(|b| b.block_type == "text")
-                                            .map(|b| b.text.as_str())
-                                            .collect::<Vec<_>>()
-                                            .join("")
-                                    })
-                                    .unwrap_or_default();
-                                let text_chunk = if !chunk.is_empty() { chunk } else { nested };
-                                if !text_chunk.is_empty() {
-                                    full_text.push_str(&text_chunk);
-                                    let _ =
-                                        tx.send(StreamEvent::TextDelta { text: text_chunk }).await;
-                                }
-                            }
-                            "result" | "done" | "complete" => {
-                                // A failure ("Not logged in") is the error,
-                                // not the reply: keep it out of the chat text.
-                                if event.is_error {
-                                    error_result = event.result.clone();
-                                    continue;
-                                }
-                                if let Some(ref result) = event.result {
-                                    if full_text.is_empty() {
-                                        full_text = result.clone();
-                                        let _ = tx
-                                            .send(StreamEvent::TextDelta {
-                                                text: result.clone(),
-                                            })
-                                            .await;
-                                    }
-                                }
-                                if let Some(usage) = event.usage {
-                                    final_usage = TokenUsage {
-                                        input_tokens: usage.input_tokens,
-                                        output_tokens: usage.output_tokens,
-                                    };
-                                }
-                            }
-                            _ => {
-                                // Unknown event type — try content field as fallback
-                                if let Some(ref content) = event.content {
-                                    full_text.push_str(content);
-                                    let _ = tx
-                                        .send(StreamEvent::TextDelta {
-                                            text: content.clone(),
-                                        })
-                                        .await;
-                                }
-                            }
-                        }
+                for event in parser.feed(&line) {
+                    if first_text_ms.is_none() && matches!(event, StreamEvent::TextDelta { .. }) {
+                        first_text_ms = Some(started.elapsed().as_millis() as u64);
                     }
-                    Err(e) => {
-                        // Not valid JSON — treat as raw text
-                        warn!(line = %line, error = %e, "Non-JSON line from Claude CLI");
-                        full_text.push_str(&line);
-                        let _ = tx.send(StreamEvent::TextDelta { text: line }).await;
-                    }
+                    let _ = tx.send(event).await;
                 }
             }
         })
         .await;
+
+        // One line per call, so the next latency question needs no guessing.
+        info!(
+            model = %pid_label,
+            first_text_ms = first_text_ms.unwrap_or(0),
+            total_ms = started.elapsed().as_millis() as u64,
+            input_tokens = parser.usage.input_tokens,
+            "Claude Code call timing"
+        );
+        let StreamParser {
+            full_text,
+            error_result,
+            usage: final_usage,
+            ..
+        } = parser;
 
         // Clear PID tracking
         self.active_pids.remove(&pid_label);
@@ -1252,6 +1397,119 @@ mod tests {
         );
         assert!(calls.is_empty());
         assert_eq!(stop, StopReason::EndTurn);
+    }
+
+    /// What a sequence of CLI lines turns into, as short labels in order.
+    fn feed_all(parser: &mut StreamParser, lines: &[&str]) -> Vec<String> {
+        lines
+            .iter()
+            .flat_map(|l| parser.feed(l))
+            .map(|ev| match ev {
+                StreamEvent::TextDelta { text } => format!("text:{text}"),
+                StreamEvent::ThinkingDelta { text } => format!("think:{text}"),
+                StreamEvent::ToolUseStart { name, .. } => format!("tool:{name}"),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+
+    fn delta(kind: &str, field: &str, value: &str) -> String {
+        serde_json::json!({
+            "type": "stream_event",
+            "event": {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": kind, (field): value},
+            },
+        })
+        .to_string()
+    }
+
+    /// Partial messages reach the chat token by token, in order, and the
+    /// whole message the CLI sends afterwards is not shown a second time.
+    #[test]
+    fn partial_messages_stream_in_order_without_repeating_the_reply() {
+        let mut parser = StreamParser::new(&tool_request());
+        let lines = [
+            r#"{"type":"system","subtype":"init"}"#.to_string(),
+            r#"{"type":"stream_event","event":{"type":"message_start"}}"#.to_string(),
+            delta("thinking_delta", "thinking", "Short reply."),
+            delta("text_delta", "text", "Hi "),
+            delta("text_delta", "text", "there, "),
+            delta("text_delta", "text", "friend"),
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hi there, friend"}]}}"#
+                .to_string(),
+            r#"{"type":"result","result":"Hi there, friend","usage":{"input_tokens":2,"cache_read_input_tokens":6640,"cache_creation_input_tokens":55955,"output_tokens":7}}"#
+                .to_string(),
+        ];
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        assert_eq!(
+            feed_all(&mut parser, &refs),
+            vec![
+                "think:Short reply.",
+                "text:Hi ",
+                "text:there, ",
+                "text:friend"
+            ]
+        );
+        assert_eq!(parser.full_text, "Hi there, friend");
+        assert_eq!(parser.usage.input_tokens, 2 + 6640 + 55955);
+        assert_eq!(parser.usage.output_tokens, 7);
+    }
+
+    /// A CLI without partial messages still delivers the reply, once.
+    #[test]
+    fn a_whole_message_still_arrives_once() {
+        let mut parser = StreamParser::new(&tool_request());
+        let out = feed_all(
+            &mut parser,
+            &[
+                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hello"}]}}"#,
+                r#"{"type":"result","result":"Hello"}"#,
+            ],
+        );
+        assert_eq!(out, vec!["text:Hello"]);
+    }
+
+    /// A tool call is announced as soon as its name is written, even when
+    /// the tag is split across deltas, and before the call's input arrives.
+    #[test]
+    fn a_tool_call_is_announced_while_it_is_written() {
+        let mut parser = StreamParser::new(&tool_request());
+        let lines = [
+            delta("text_delta", "text", "Checking. <func"),
+            delta("text_delta", "text", "tion=crm_a"),
+            delta("text_delta", "text", "pi>{\"path\":"),
+            delta("text_delta", "text", " \"/rest/tasks\"}</function>"),
+            // A tool the agent does not hold is not announced.
+            delta("text_delta", "text", "<function=shell_exec>{}</function>"),
+        ];
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        assert_eq!(
+            feed_all(&mut parser, &refs),
+            vec![
+                "text:Checking. <func",
+                "text:tion=crm_a",
+                "text:pi>{\"path\":",
+                "tool:crm_api",
+                "text: \"/rest/tasks\"}</function>",
+                "text:<function=shell_exec>{}</function>",
+            ]
+        );
+    }
+
+    #[test]
+    fn streaming_asks_the_cli_for_partial_messages() {
+        let driver = ClaudeCodeDriver::new(Some("podman:freeco-claude".into()), true);
+        let args = |streaming| -> Vec<String> {
+            let (cmd, _) = driver.build_command(&tool_request(), streaming);
+            cmd.as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        assert!(args(true).contains(&"--include-partial-messages".to_string()));
+        assert!(!args(false).contains(&"--include-partial-messages".to_string()));
     }
 
     #[test]

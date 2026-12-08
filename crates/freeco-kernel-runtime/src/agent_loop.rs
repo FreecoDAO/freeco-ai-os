@@ -15,6 +15,7 @@ use crate::llm_errors;
 use crate::loop_guard::{LoopGuard, LoopGuardConfig, LoopGuardVerdict};
 use crate::mcp::McpConnection;
 use crate::tool_runner;
+use crate::turn_budget::{TurnBudget, TurnLimits};
 use crate::web_search::WebToolsContext;
 use freeco_memory::session::Session;
 use freeco_memory::MemorySubstrate;
@@ -498,6 +499,97 @@ fn build_user_turn_message(user_message: &str, blocks: Option<Vec<ContentBlock>>
     }
 }
 
+/// Outcome of waiting for a human approval inside a turn.
+enum ApprovalWait {
+    /// The approval step finished: `Some` is a refusal to use as the result.
+    Done(Option<freeco_types::tool::ToolResult>),
+    /// Nobody answered in time; the turn is parked.
+    Parked,
+}
+
+/// Wait for the approval step, but no longer than `park_after`.
+///
+/// The approval itself can wait for hours. A turn must not: after
+/// `park_after` the turn ends with a "waiting for your approval" message and
+/// the request stays open for the owner to answer later.
+async fn wait_for_approval<F>(approval: F, park_after: Option<Duration>) -> ApprovalWait
+where
+    F: std::future::Future<Output = Option<freeco_types::tool::ToolResult>>,
+{
+    match park_after {
+        Some(limit) => match tokio::time::timeout(limit, approval).await {
+            Ok(refused) => ApprovalWait::Done(refused),
+            Err(_) => ApprovalWait::Parked,
+        },
+        None => ApprovalWait::Done(approval.await),
+    }
+}
+
+/// End a turn early with a message for the owner: a budget ran out, one step
+/// kept failing, or an approval is still waiting.
+///
+/// The session history is already consistent when this is called (every
+/// tool call has its result), so the message is added as the agent's reply.
+#[allow(clippy::too_many_arguments)]
+async fn end_turn_early(
+    reason: &str,
+    text: String,
+    session: &mut Session,
+    memory: &MemorySubstrate,
+    manifest: &AgentManifest,
+    agent_id_str: &str,
+    hooks: Option<&crate::hooks::HookRegistry>,
+    on_phase: Option<&PhaseCallback>,
+    total_usage: TokenUsage,
+    iterations: u32,
+) -> AgentLoopResult {
+    warn!(agent = %manifest.name, reason, iterations, "Turn ended early");
+    session.messages.push(Message::assistant(text.clone()));
+    if let Err(e) = memory.save_session_async(session).await {
+        warn!("Failed to save session when ending the turn early: {e}");
+    }
+    if let Some(hook_reg) = hooks {
+        let ctx = crate::hooks::HookContext {
+            agent_name: &manifest.name,
+            agent_id: agent_id_str,
+            event: freeco_types::agent::HookEvent::AgentLoopEnd,
+            data: serde_json::json!({
+                "iterations": iterations,
+                "reason": reason,
+            }),
+        };
+        let _ = hook_reg.fire(&ctx);
+    }
+    if let Some(cb) = on_phase {
+        cb(LoopPhase::Done);
+    }
+    AgentLoopResult {
+        response: text,
+        total_usage,
+        iterations,
+        cost_usd: None,
+        silent: false,
+        directives: Default::default(),
+        served_by_fallback: None,
+    }
+}
+
+/// Result text for a call that was not run because the turn was parked.
+fn parked_tool_result(tool_use_id: &str, tool_name: &str, waiting: bool) -> ContentBlock {
+    let content = if waiting {
+        "Not run yet: waiting for the owner's approval. The turn was parked; \
+         the request stays open."
+    } else {
+        "Not run: the turn was parked while waiting for an approval."
+    };
+    ContentBlock::ToolResult {
+        tool_use_id: tool_use_id.to_string(),
+        tool_name: tool_name.to_string(),
+        content: content.to_string(),
+        is_error: false,
+    }
+}
+
 /// Run the agent execution loop for a single user message.
 ///
 /// This is the core of Freeco: it loads session context, recalls memories,
@@ -543,8 +635,16 @@ pub async fn run_agent_loop(
     // Recall relevant memories — prefer vector similarity search when embedding driver is available
     let memories = if guest_run {
         Vec::new()
-    } else if let Some(emb) = embedding_driver {
-        match emb.embed_one(user_message).await {
+    } else if let Some(emb) =
+        embedding_driver.filter(|_| crate::embedding::worth_embedding(user_message))
+    {
+        match crate::embedding::embed_one_within(
+            emb,
+            user_message,
+            crate::embedding::RECALL_EMBED_BUDGET,
+        )
+        .await
+        {
             Ok(query_vec) => {
                 debug!("Using vector recall (dims={})", query_vec.len());
                 memory
@@ -752,6 +852,9 @@ pub async fn run_agent_loop(
         cfg
     };
     let mut loop_guard = LoopGuard::new(loop_guard_config);
+    // Per-turn limits: input tokens, minutes, failures on one step, and how
+    // long an approval may hold the turn.
+    let mut turn_budget = TurnBudget::new(TurnLimits::from_quota(&manifest.resources));
     let mut consecutive_max_tokens: u32 = 0;
 
     // Build context budget from model's actual context window (or fallback to default)
@@ -761,6 +864,28 @@ pub async fn run_agent_loop(
 
     for iteration in 0..max_iterations {
         debug!(iteration, "Agent loop iteration");
+
+        // Per-turn budget: once it is used up, stop and ask instead of
+        // running on. Checked between model calls, when every tool call in
+        // the history already has its result.
+        if iteration > 0 {
+            if let Some(reason) = turn_budget.over_limit(total_usage.input_tokens) {
+                let text = crate::turn_budget::budget_stop_message(&reason, &accumulated_text);
+                return Ok(end_turn_early(
+                    "turn_budget",
+                    text,
+                    session,
+                    memory,
+                    manifest,
+                    &agent_id_str,
+                    hooks,
+                    on_phase,
+                    total_usage,
+                    iteration,
+                )
+                .await);
+            }
+        }
 
         // Context overflow recovery pipeline (replaces emergency_trim_messages)
         let recovery =
@@ -1031,7 +1156,13 @@ pub async fn run_agent_loop(
                 if guest_run {
                     // Nothing kept: see `guest_run`.
                 } else if let Some(emb) = embedding_driver {
-                    match emb.embed_one(&interaction_text).await {
+                    match crate::embedding::embed_one_within(
+                        emb,
+                        &interaction_text,
+                        crate::embedding::RECALL_EMBED_BUDGET,
+                    )
+                    .await
+                    {
                         Ok(vec) => {
                             let _ = memory
                                 .remember_with_embedding_async(
@@ -1144,7 +1275,13 @@ pub async fn run_agent_loop(
 
                 // Execute each tool call with loop guard, timeout, and truncation
                 let mut tool_result_blocks = Vec::new();
-                for tool_call in deduplicate_tool_calls(&response) {
+                let calls = deduplicate_tool_calls(&response);
+                let call_inputs: HashMap<String, serde_json::Value> = calls
+                    .iter()
+                    .map(|c| (c.id.clone(), c.input.clone()))
+                    .collect();
+                let mut parked_on: Option<String> = None;
+                for (call_idx, tool_call) in calls.iter().copied().enumerate() {
                     // Loop guard check
                     let verdict = loop_guard.check(&tool_call.name, &tool_call.input);
                     match &verdict {
@@ -1180,6 +1317,18 @@ pub async fn run_agent_loop(
                             continue;
                         }
                         _ => {} // Allow or Warn — proceed with execution
+                    }
+
+                    // Polling the same thing again: wait first, longer each
+                    // time, but never past the turn's time budget.
+                    if let Some(ms) = loop_guard.get_poll_backoff(&tool_call.name, &tool_call.input)
+                    {
+                        let mut wait = Duration::from_millis(ms);
+                        if let Some(left) = turn_budget.time_left() {
+                            wait = wait.min(left);
+                        }
+                        debug!(tool = %tool_call.name, wait_ms = wait.as_millis() as u64, "Poll backoff");
+                        tokio::time::sleep(wait).await;
                     }
 
                     debug!(tool = %tool_call.name, id = %tool_call.id, "Executing tool");
@@ -1231,16 +1380,38 @@ pub async fn run_agent_loop(
                     // Any human approval is asked for first, outside the
                     // deadline: a person may take longer to answer than the
                     // tool is allowed to run.
-                    let refused = tool_runner::approve_before_deadline(
-                        &tool_call.id,
-                        &tool_call.name,
-                        &tool_call.input,
-                        kernel.as_ref(),
-                        Some(&allowed_tool_names),
-                        Some(&caller_id_str),
-                        effective_exec_policy,
+                    // An approval nobody answers in time parks the turn
+                    // instead of holding it for hours.
+                    let refused = match wait_for_approval(
+                        tool_runner::approve_before_deadline(
+                            &tool_call.id,
+                            &tool_call.name,
+                            &tool_call.input,
+                            kernel.as_ref(),
+                            Some(&allowed_tool_names),
+                            Some(&caller_id_str),
+                            effective_exec_policy,
+                        ),
+                        turn_budget.approval_park(),
                     )
-                    .await;
+                    .await
+                    {
+                        ApprovalWait::Done(refused) => refused,
+                        ApprovalWait::Parked => {
+                            warn!(tool = %tool_call.name, "Approval not answered in time, parking the turn");
+                            tool_result_blocks.push(parked_tool_result(
+                                &tool_call.id,
+                                &tool_call.name,
+                                true,
+                            ));
+                            for rest in calls.iter().skip(call_idx + 1) {
+                                tool_result_blocks
+                                    .push(parked_tool_result(&rest.id, &rest.name, false));
+                            }
+                            parked_on = Some(tool_call.name.clone());
+                            break;
+                        }
+                    };
                     let exec_fut = tool_runner::run_approved(
                         &tool_call.id,
                         tool_runner::execute_tool(
@@ -1305,11 +1476,20 @@ pub async fn run_agent_loop(
                     let content = truncate_tool_result_dynamic(&result.content, &context_budget);
 
                     // Append warning if verdict was Warn
-                    let final_content = if let LoopGuardVerdict::Warn(ref warn_msg) = verdict {
+                    let mut final_content = if let LoopGuardVerdict::Warn(ref warn_msg) = verdict {
                         format!("{content}\n\n[LOOP GUARD] {warn_msg}")
                     } else {
                         content
                     };
+                    // Same call, same result again: say so. After a few
+                    // repeats the guard blocks the next identical call.
+                    if let Some(repeat_msg) = loop_guard.record_outcome(
+                        &tool_call.name,
+                        &tool_call.input,
+                        &result.content,
+                    ) {
+                        final_content.push_str(&format!("\n\n[LOOP GUARD] {repeat_msg}"));
+                    }
 
                     tool_result_blocks.push(ContentBlock::ToolResult {
                         tool_use_id: result.tool_use_id,
@@ -1355,6 +1535,22 @@ pub async fn run_agent_loop(
                     });
                 }
 
+                // Count failures per step; near the budget, tell the agent
+                // to wrap up.
+                let failure_stop = if parked_on.is_none() {
+                    turn_budget.record_results(&tool_result_blocks, &call_inputs)
+                } else {
+                    None
+                };
+                if parked_on.is_none() && failure_stop.is_none() {
+                    if let Some(note) = turn_budget.near_limit_note(total_usage.input_tokens) {
+                        tool_result_blocks.push(ContentBlock::Text {
+                            text: note,
+                            provider_metadata: None,
+                        });
+                    }
+                }
+
                 // Add tool results as a user message (Anthropic API requirement)
                 let tool_results_msg = Message {
                     role: Role::User,
@@ -1367,6 +1563,32 @@ pub async fn run_agent_loop(
                 // Interim save after tool execution to prevent data loss on crash
                 if let Err(e) = memory.save_session_async(session).await {
                     warn!("Failed to interim-save session: {e}");
+                }
+
+                // A parked approval or a step that keeps failing ends the
+                // turn with a question for the owner.
+                let early_stop = match (parked_on, failure_stop) {
+                    (Some(tool_name), _) => Some((
+                        "approval_parked",
+                        crate::turn_budget::parked_message(&tool_name),
+                    )),
+                    (None, Some(text)) => Some(("step_failures", text)),
+                    (None, None) => None,
+                };
+                if let Some((reason, text)) = early_stop {
+                    return Ok(end_turn_early(
+                        reason,
+                        text,
+                        session,
+                        memory,
+                        manifest,
+                        &agent_id_str,
+                        hooks,
+                        on_phase,
+                        total_usage,
+                        iteration + 1,
+                    )
+                    .await);
                 }
             }
             StopReason::MaxTokens => {
@@ -2118,8 +2340,16 @@ pub async fn run_agent_loop_streaming(
     // Recall relevant memories — prefer vector similarity search when embedding driver is available
     let memories = if guest_run {
         Vec::new()
-    } else if let Some(emb) = embedding_driver {
-        match emb.embed_one(user_message).await {
+    } else if let Some(emb) =
+        embedding_driver.filter(|_| crate::embedding::worth_embedding(user_message))
+    {
+        match crate::embedding::embed_one_within(
+            emb,
+            user_message,
+            crate::embedding::RECALL_EMBED_BUDGET,
+        )
+        .await
+        {
             Ok(query_vec) => {
                 debug!("Using vector recall (streaming, dims={})", query_vec.len());
                 memory
@@ -2303,6 +2533,9 @@ pub async fn run_agent_loop_streaming(
         cfg
     };
     let mut loop_guard = LoopGuard::new(loop_guard_config);
+    // Per-turn limits: input tokens, minutes, failures on one step, and how
+    // long an approval may hold the turn.
+    let mut turn_budget = TurnBudget::new(TurnLimits::from_quota(&manifest.resources));
     let mut consecutive_max_tokens: u32 = 0;
 
     // Build context budget from model's actual context window (or fallback to default)
@@ -2312,6 +2545,31 @@ pub async fn run_agent_loop_streaming(
 
     for iteration in 0..max_iterations {
         debug!(iteration, "Streaming agent loop iteration");
+
+        // Per-turn budget: once it is used up, stop and ask instead of
+        // running on. Checked between model calls, when every tool call in
+        // the history already has its result.
+        if iteration > 0 {
+            if let Some(reason) = turn_budget.over_limit(total_usage.input_tokens) {
+                let text = crate::turn_budget::budget_stop_message(&reason, &accumulated_text);
+                let _ = stream_tx
+                    .send(StreamEvent::TextDelta { text: text.clone() })
+                    .await;
+                return Ok(end_turn_early(
+                    "turn_budget",
+                    text,
+                    session,
+                    memory,
+                    manifest,
+                    &agent_id_str,
+                    hooks,
+                    on_phase,
+                    total_usage,
+                    iteration,
+                )
+                .await);
+            }
+        }
 
         // Context overflow recovery pipeline (replaces emergency_trim_messages)
         let recovery =
@@ -2573,7 +2831,13 @@ pub async fn run_agent_loop_streaming(
                 if guest_run {
                     // Nothing kept: see `guest_run`.
                 } else if let Some(emb) = embedding_driver {
-                    match emb.embed_one(&interaction_text).await {
+                    match crate::embedding::embed_one_within(
+                        emb,
+                        &interaction_text,
+                        crate::embedding::RECALL_EMBED_BUDGET,
+                    )
+                    .await
+                    {
                         Ok(vec) => {
                             let _ = memory
                                 .remember_with_embedding_async(
@@ -2680,7 +2944,13 @@ pub async fn run_agent_loop_streaming(
 
                 // Execute each tool call with loop guard, timeout, and truncation
                 let mut tool_result_blocks = Vec::new();
-                for tool_call in deduplicate_tool_calls(&response) {
+                let calls = deduplicate_tool_calls(&response);
+                let call_inputs: HashMap<String, serde_json::Value> = calls
+                    .iter()
+                    .map(|c| (c.id.clone(), c.input.clone()))
+                    .collect();
+                let mut parked_on: Option<String> = None;
+                for (call_idx, tool_call) in calls.iter().copied().enumerate() {
                     // Loop guard check
                     let verdict = loop_guard.check(&tool_call.name, &tool_call.input);
                     match &verdict {
@@ -2715,6 +2985,18 @@ pub async fn run_agent_loop_streaming(
                             continue;
                         }
                         _ => {} // Allow or Warn — proceed with execution
+                    }
+
+                    // Polling the same thing again: wait first, longer each
+                    // time, but never past the turn's time budget.
+                    if let Some(ms) = loop_guard.get_poll_backoff(&tool_call.name, &tool_call.input)
+                    {
+                        let mut wait = Duration::from_millis(ms);
+                        if let Some(left) = turn_budget.time_left() {
+                            wait = wait.min(left);
+                        }
+                        debug!(tool = %tool_call.name, wait_ms = wait.as_millis() as u64, "Poll backoff");
+                        tokio::time::sleep(wait).await;
                     }
 
                     debug!(tool = %tool_call.name, id = %tool_call.id, "Executing tool (streaming)");
@@ -2766,16 +3048,38 @@ pub async fn run_agent_loop_streaming(
                     // Any human approval is asked for first, outside the
                     // deadline: a person may take longer to answer than the
                     // tool is allowed to run.
-                    let refused = tool_runner::approve_before_deadline(
-                        &tool_call.id,
-                        &tool_call.name,
-                        &tool_call.input,
-                        kernel.as_ref(),
-                        Some(&allowed_tool_names),
-                        Some(&caller_id_str),
-                        effective_exec_policy,
+                    // An approval nobody answers in time parks the turn
+                    // instead of holding it for hours.
+                    let refused = match wait_for_approval(
+                        tool_runner::approve_before_deadline(
+                            &tool_call.id,
+                            &tool_call.name,
+                            &tool_call.input,
+                            kernel.as_ref(),
+                            Some(&allowed_tool_names),
+                            Some(&caller_id_str),
+                            effective_exec_policy,
+                        ),
+                        turn_budget.approval_park(),
                     )
-                    .await;
+                    .await
+                    {
+                        ApprovalWait::Done(refused) => refused,
+                        ApprovalWait::Parked => {
+                            warn!(tool = %tool_call.name, "Approval not answered in time, parking the turn");
+                            tool_result_blocks.push(parked_tool_result(
+                                &tool_call.id,
+                                &tool_call.name,
+                                true,
+                            ));
+                            for rest in calls.iter().skip(call_idx + 1) {
+                                tool_result_blocks
+                                    .push(parked_tool_result(&rest.id, &rest.name, false));
+                            }
+                            parked_on = Some(tool_call.name.clone());
+                            break;
+                        }
+                    };
                     let exec_fut = tool_runner::run_approved(
                         &tool_call.id,
                         tool_runner::execute_tool(
@@ -2840,11 +3144,20 @@ pub async fn run_agent_loop_streaming(
                     let content = truncate_tool_result_dynamic(&result.content, &context_budget);
 
                     // Append warning if verdict was Warn
-                    let final_content = if let LoopGuardVerdict::Warn(ref warn_msg) = verdict {
+                    let mut final_content = if let LoopGuardVerdict::Warn(ref warn_msg) = verdict {
                         format!("{content}\n\n[LOOP GUARD] {warn_msg}")
                     } else {
                         content
                     };
+                    // Same call, same result again: say so. After a few
+                    // repeats the guard blocks the next identical call.
+                    if let Some(repeat_msg) = loop_guard.record_outcome(
+                        &tool_call.name,
+                        &tool_call.input,
+                        &result.content,
+                    ) {
+                        final_content.push_str(&format!("\n\n[LOOP GUARD] {repeat_msg}"));
+                    }
 
                     // Notify client of tool execution result (detect dead consumer)
                     let preview: String = final_content.chars().take(300).collect();
@@ -2905,6 +3218,22 @@ pub async fn run_agent_loop_streaming(
                     });
                 }
 
+                // Count failures per step; near the budget, tell the agent
+                // to wrap up.
+                let failure_stop = if parked_on.is_none() {
+                    turn_budget.record_results(&tool_result_blocks, &call_inputs)
+                } else {
+                    None
+                };
+                if parked_on.is_none() && failure_stop.is_none() {
+                    if let Some(note) = turn_budget.near_limit_note(total_usage.input_tokens) {
+                        tool_result_blocks.push(ContentBlock::Text {
+                            text: note,
+                            provider_metadata: None,
+                        });
+                    }
+                }
+
                 let tool_results_msg = Message {
                     role: Role::User,
                     content: MessageContent::Blocks(tool_result_blocks.clone()),
@@ -2915,6 +3244,35 @@ pub async fn run_agent_loop_streaming(
 
                 if let Err(e) = memory.save_session_async(session).await {
                     warn!("Failed to interim-save session: {e}");
+                }
+
+                // A parked approval or a step that keeps failing ends the
+                // turn with a question for the owner.
+                let early_stop = match (parked_on, failure_stop) {
+                    (Some(tool_name), _) => Some((
+                        "approval_parked",
+                        crate::turn_budget::parked_message(&tool_name),
+                    )),
+                    (None, Some(text)) => Some(("step_failures", text)),
+                    (None, None) => None,
+                };
+                if let Some((reason, text)) = early_stop {
+                    let _ = stream_tx
+                        .send(StreamEvent::TextDelta { text: text.clone() })
+                        .await;
+                    return Ok(end_turn_early(
+                        reason,
+                        text,
+                        session,
+                        memory,
+                        manifest,
+                        &agent_id_str,
+                        hooks,
+                        on_phase,
+                        total_usage,
+                        iteration + 1,
+                    )
+                    .await);
                 }
             }
             StopReason::MaxTokens => {
@@ -4433,6 +4791,155 @@ mod tests {
                 },
             })
         }
+    }
+
+    /// Mock driver that calls a tool the agent does not have, with new
+    /// arguments every time, so every attempt fails.
+    struct AlwaysFailingToolDriver {
+        call_count: AtomicU32,
+        input_tokens: u64,
+    }
+
+    impl AlwaysFailingToolDriver {
+        fn new(input_tokens: u64) -> Self {
+            Self {
+                call_count: AtomicU32::new(0),
+                input_tokens,
+            }
+        }
+    }
+
+    #[async_trait]
+    impl LlmDriver for AlwaysFailingToolDriver {
+        async fn complete(
+            &self,
+            _request: CompletionRequest,
+        ) -> Result<CompletionResponse, LlmError> {
+            let call = self.call_count.fetch_add(1, Ordering::Relaxed);
+            let id = format!("tool_{call}");
+            let input = serde_json::json!({ "attempt": call });
+            Ok(CompletionResponse {
+                content: vec![ContentBlock::ToolUse {
+                    id: id.clone(),
+                    name: "fake_tool".to_string(),
+                    input: input.clone(),
+                    provider_metadata: None,
+                }],
+                stop_reason: StopReason::ToolUse,
+                tool_calls: vec![ToolCall {
+                    id,
+                    name: "fake_tool".to_string(),
+                    input,
+                }],
+                usage: TokenUsage {
+                    input_tokens: self.input_tokens,
+                    output_tokens: 5,
+                },
+            })
+        }
+    }
+
+    async fn run_turn(
+        manifest: &AgentManifest,
+        driver: Arc<dyn LlmDriver>,
+    ) -> (AgentLoopResult, freeco_memory::session::Session) {
+        let memory = freeco_memory::MemorySubstrate::open_in_memory(0.01).unwrap();
+        let mut session = freeco_memory::session::Session {
+            id: freeco_types::agent::SessionId::new(),
+            agent_id: freeco_types::agent::AgentId::new(),
+            messages: Vec::new(),
+            context_window_tokens: 0,
+            label: None,
+        };
+        let result = run_agent_loop(
+            manifest,
+            "Do the thing",
+            &mut session,
+            &memory,
+            driver,
+            &[],
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("the turn ends with a message, not an error");
+        (result, session)
+    }
+
+    /// After three failed attempts on one step the agent stops and asks,
+    /// instead of retrying until the iteration cap.
+    #[tokio::test]
+    async fn three_failures_on_one_step_end_the_turn_with_a_question() {
+        let driver = Arc::new(AlwaysFailingToolDriver::new(10));
+        let (result, session) = run_turn(&test_manifest(), driver.clone()).await;
+
+        assert_eq!(driver.call_count.load(Ordering::Relaxed), 3);
+        assert_eq!(result.iterations, 3);
+        assert!(
+            result.response.contains("failed 3 times in a row"),
+            "{}",
+            result.response
+        );
+        assert!(result.response.contains("How do you want me to go on?"));
+        // What it tried is listed as evidence.
+        assert!(result.response.contains("Permission denied"));
+        // The question is saved as the agent's reply.
+        let last = session.messages.last().unwrap();
+        assert_eq!(last.role, Role::Assistant);
+    }
+
+    /// The input-token budget for the turn stops it between model calls.
+    #[tokio::test]
+    async fn the_turn_budget_stops_the_turn() {
+        let mut manifest = test_manifest();
+        manifest.resources.max_turn_input_tokens = 150;
+        manifest.resources.max_step_failures = 0;
+        let driver = Arc::new(AlwaysFailingToolDriver::new(100));
+        let (result, _) = run_turn(&manifest, driver.clone()).await;
+
+        // 100 tokens after the first call, 200 after the second: no third.
+        assert_eq!(driver.call_count.load(Ordering::Relaxed), 2);
+        assert!(
+            result.response.contains("200 input tokens"),
+            "{}",
+            result.response
+        );
+        assert!(result.response.contains("Tell me if I should go on"));
+        assert_eq!(result.total_usage.input_tokens, 200);
+    }
+
+    /// An approval nobody answers in time parks the turn; one that is
+    /// answered is passed through.
+    #[tokio::test]
+    async fn an_unanswered_approval_parks_the_turn() {
+        let never = std::future::pending::<Option<freeco_types::tool::ToolResult>>();
+        assert!(matches!(
+            wait_for_approval(never, Some(Duration::from_millis(10))).await,
+            ApprovalWait::Parked
+        ));
+        let answered = async { None };
+        assert!(matches!(
+            wait_for_approval(answered, Some(Duration::from_secs(5))).await,
+            ApprovalWait::Done(None)
+        ));
+        let no_park = async { None };
+        assert!(matches!(
+            wait_for_approval(no_park, None).await,
+            ApprovalWait::Done(None)
+        ));
     }
 
     #[tokio::test]

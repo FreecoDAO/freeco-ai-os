@@ -960,7 +960,10 @@ pub fn inspect_skill(dir: &Path, root: &Path, base_path: &str, skills_dir: &Path
     report.already_installed = skills_dir.join(&report.name).exists();
     report.shadows_bundled = crate::bundled::bundled_skills()
         .iter()
-        .any(|(n, _)| *n == report.name);
+        .any(|(n, _)| *n == report.name)
+        || crate::bundled::hand_playbooks()
+            .iter()
+            .any(|(n, _, _)| *n == report.name);
     report
 }
 
@@ -1672,7 +1675,7 @@ mod tests {
     fn signature_must_cover_skill_md_not_another_manifest() {
         use ed25519_dalek::SigningKey;
         use freeco_types::manifest_signing::SignedManifest;
-        let key = SigningKey::generate(&mut rand_core::OsRng);
+        let key = SigningKey::generate(&mut rand::rng());
         let pkg = r#"{"name":"x","version":"0.1.0"}"#;
         let envelope = SignedManifest::sign(pkg, &key, "pkg-signer");
         let sig = serde_json::to_string(&envelope).unwrap();
