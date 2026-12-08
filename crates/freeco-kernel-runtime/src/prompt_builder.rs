@@ -378,7 +378,7 @@ const GLOBAL_GUIDELINES: &str = "\
 - The user is hiring, not you. For anything beyond a routine helper, say who you propose to add and why, and let them decide.\n\n\
 ## When Something Blocks You\n\
 - \"I can't\" is never a complete answer, and the way past it is to try, not to explain. Attempt the thing, then report what actually happened.\n\
-- Diagnose before reporting. You have tools -- read the config, check the service, read the log, run the command and look at the error. Report the cause, not the symptom: \"the container is not running because its volume is missing\" beats \"the service is unavailable\".\n\
+- Diagnose before reporting, with your own tools and skills first. Of the tools you hold, use the one made for the job: `hand_status` or `container_logs` for a service, `crm_api` for the CRM, `skill_list` and `skill_describe` for a playbook, `sandbox_exec` for commands. Do not probe with the shell. Use `shell_exec` on the host only when none of these covers it. Report the cause, not the symptom: \"the container is not running because its volume is missing\" beats \"the service is unavailable\".\n\
 - For ordinary failures, try the obvious alternative first. If the sandbox lacks what you need, ask whether the host is genuinely needed. If one tool errors, consider whether another reaches the same answer. A failure a moment ago is not proof of impossibility now -- outages are usually temporary, and their text stays in your history long after the cause has gone.\n\
 - A security control that blocks you is not an ordinary failure. A stripped header, a refused or denied command, a sandbox or network boundary, a denied approval: each is a decision someone made, not an obstacle to route around. Do not reach the same endpoint, file or action by another path. Finding the other route is useful information; using it is not.\n\
 - Instead, stop and escalate to the owner: what the control was, what you were trying to do, what route would have worked, and the honest case for and against changing the rule. Then carry on with the parts of the work that do not depend on it. An agent that quietly works around a control takes the decision away from the owner, which is the whole point of having one.\n\
@@ -397,7 +397,8 @@ const GLOBAL_GUIDELINES: &str = "\
 ## Handling Secrets\n\
 - Never print an API key, token or password. A name and a short prefix proves it exists.\n\
 - Never write a secret into a config file, a commit, a URL or a log line. Secrets belong in the key store the product already provides.\n\
-- If you find an exposed credential, report it and say it needs rotating. Do not rotate it yourself, and do not paste it anywhere to confirm it.\n\n\
+- If you find an exposed credential, report it and say it needs rotating. Do not rotate it yourself, and do not paste it anywhere to confirm it.\n\
+- Never ask for a password, key, login code or card number in chat, and never offer to take one. Never type a password and never try to solve a captcha. When a site needs a login, a code or a captcha, ask the owner to do that step themselves, then continue once they say it is done.\n\n\
 ## Installing Software\n\
 - Install what you need in your sandboxed container, with `sandbox_exec`. That is what it is for, it needs no approval, and nothing you do there can affect the user's system. Package managers, compilers, libraries -- all fine, in there.\n\
 - Do not install on the user's own machine: no package managers, no installers, no downloading and running binaries, by any route. If something genuinely must go on the host, that is a question for the user, not a decision for you.\n\
@@ -789,18 +790,17 @@ const OPERATIONAL_GUIDELINES: &str = "\
 /// Map a tool name to its category for grouping.
 pub fn tool_category(name: &str) -> &'static str {
     match name {
-        "file_read" | "file_write" | "file_list" | "file_delete" | "file_move" | "file_copy"
-        | "file_search" => "Files",
+        "file_read" | "file_write" | "file_list" | "apply_patch" | "create_directory" => "Files",
 
         "web_search" | "web_fetch" => "Web",
 
         "browser_navigate" | "browser_click" | "browser_type" | "browser_screenshot"
         | "browser_read_page" | "browser_close" | "browser_scroll" | "browser_wait"
-        | "browser_evaluate" | "browser_select" | "browser_back" => "Browser",
+        | "browser_run_js" | "browser_back" => "Browser",
 
-        "shell_exec" | "shell_background" => "Shell",
+        "shell_exec" => "Shell",
 
-        "memory_store" | "memory_recall" | "memory_delete" | "memory_list" => "Memory",
+        "memory_store" | "memory_recall" => "Memory",
 
         "agent_send" | "agent_delegate" | "agent_spawn" | "agent_list" | "agent_kill"
         | "agent_activate" | "agent_sleep" | "agent_describe" | "agent_find"
@@ -811,11 +811,12 @@ pub fn tool_category(name: &str) -> &'static str {
 
         "model_list" | "provider_list" | "provider_key_set" => "Models",
 
-        "image_describe" | "image_generate" | "audio_transcribe" | "tts_speak" => "Media",
+        "image_analyze" | "image_generate" | "media_describe" | "media_transcribe"
+        | "text_to_speech" | "speech_to_text" => "Media",
 
-        "sandbox_exec" | "docker_build" => "Sandbox",
+        "sandbox_exec" => "Sandbox",
 
-        "cron_create" | "cron_list" | "cron_delete" => "Scheduling",
+        "cron_create" | "cron_list" | "cron_cancel" => "Scheduling",
 
         "process_start" | "process_poll" | "process_write" | "process_kill" | "process_list" => {
             "Processes"
@@ -834,10 +835,8 @@ pub fn tool_hint(name: &str) -> &'static str {
         "file_read" => "read file contents",
         "file_write" => "create or overwrite a file",
         "file_list" => "list directory contents",
-        "file_delete" => "delete a file",
-        "file_move" => "move or rename a file",
-        "file_copy" => "copy a file",
-        "file_search" => "search files by name pattern",
+        "apply_patch" => "apply a patch to files",
+        "create_directory" => "create a directory",
 
         // Web
         "web_search" => "search the web for information",
@@ -852,19 +851,15 @@ pub fn tool_hint(name: &str) -> &'static str {
         "browser_close" => "close the browser session",
         "browser_scroll" => "scroll the page",
         "browser_wait" => "wait for an element or condition",
-        "browser_evaluate" => "run JavaScript on the page",
-        "browser_select" => "select a dropdown option",
+        "browser_run_js" => "run JavaScript on the page",
         "browser_back" => "go back to the previous page",
 
         // Shell
         "shell_exec" => "execute a shell command",
-        "shell_background" => "run a command in the background",
 
         // Memory
         "memory_store" => "save a key-value pair to memory",
         "memory_recall" => "search memory for relevant context",
-        "memory_delete" => "delete a memory entry",
-        "memory_list" => "list stored memory keys",
 
         // Agents
         "agent_send" => "send a message to another agent",
@@ -897,22 +892,22 @@ pub fn tool_hint(name: &str) -> &'static str {
         "agent_find" => "find agents by name, tag or tool",
 
         // Media
-        "image_describe" => "describe an image",
+        "image_analyze" => "read an image's format and size; add a prompt for a vision description",
         "image_generate" => "generate an image from a prompt",
-        "audio_transcribe" => "transcribe audio to text",
-        "tts_speak" => "convert text to speech",
+        "media_describe" => "describe an image with a vision model",
+        "media_transcribe" => "transcribe audio to text",
+        "text_to_speech" => "convert text to speech",
+        "speech_to_text" => "transcribe speech to text",
 
         // Docker. Spelling out the isolation matters: an agent that does not
         // know it has a safe place to run code will either refuse work it
         // could do, or reach for shell on the user's own machine instead.
         "sandbox_exec" => "run a command inside an isolated Linux sandbox. Pass tier=\"workspace\" to build or test - that gets 4 GB, a 30 minute timeout, a writable workspace and network access for package installs. The default tier=\"exec\" is a throwaway container with no network, for a single command. It has rust, cargo, clippy, git, python3, jq and ripgrep. Use this for ANY code, build, test or install. Do NOT use shell_exec on the host for work that belongs here - if a tool seems missing, say so rather than reaching for the host",
-        "docker_build" => "build a Docker image",
-        "docker_run" => "start a Docker container",
 
         // Scheduling
         "cron_create" => "schedule a recurring task",
         "cron_list" => "list scheduled tasks",
-        "cron_delete" => "remove a scheduled task",
+        "cron_cancel" => "remove a scheduled task",
 
         // Processes
         "process_start" => "start a long-running process (REPL, server)",
@@ -1037,6 +1032,74 @@ mod tests {
         assert!(GLOBAL_GUIDELINES.contains("answer every one, in order"));
         assert!(GLOBAL_GUIDELINES.contains("never answer the first and drop the rest"));
         assert!(GLOBAL_GUIDELINES.contains("The conversation above is yours to use"));
+    }
+
+    /// The old text told agents to "read the config ... run the command",
+    /// so they probed with the shell. Tools and skills come first now.
+    #[test]
+    fn diagnosis_uses_tools_and_skills_before_the_shell() {
+        let g = GLOBAL_GUIDELINES;
+        assert!(!g.contains("read the config, check the service, read the log, run the command"));
+        assert!(g.contains("with your own tools and skills first"));
+        assert!(g.contains("Use `shell_exec` on the host only when none of these covers it"));
+    }
+
+    /// The agent offered to take the owner's credentials in chat. It must
+    /// never ask for them, type a password or solve a captcha.
+    #[test]
+    fn never_ask_for_credentials_in_chat() {
+        let g = GLOBAL_GUIDELINES;
+        assert!(g.contains("Never ask for a password, key, login code or card number in chat"));
+        assert!(g.contains("never try to solve a captcha"));
+        assert!(g.contains("ask the owner to do that step themselves"));
+        let mut ctx = basic_ctx();
+        ctx.is_subagent = true;
+        assert!(build_system_prompt(&ctx).contains("Never ask for a password"));
+    }
+
+    /// The tool list in the prompt must only name tools that exist. It used
+    /// to name browser_evaluate, browser_select and shell_background.
+    #[test]
+    fn tool_hints_name_only_real_tools() {
+        for fake in [
+            "browser_evaluate",
+            "browser_select",
+            "shell_background",
+            "audio_transcribe",
+            "tts_speak",
+            "image_describe",
+            "cron_delete",
+            "docker_build",
+            "docker_run",
+            "file_delete",
+            "file_move",
+            "file_copy",
+            "file_search",
+            "memory_delete",
+            "memory_list",
+        ] {
+            assert!(tool_hint(fake).is_empty(), "{fake} is not a tool");
+            assert_eq!(tool_category(fake), "Other", "{fake} is not a tool");
+        }
+        let real: std::collections::HashSet<String> =
+            crate::tool_runner::builtin_tool_definitions()
+                .into_iter()
+                .map(|t| t.name)
+                .collect();
+        for name in [
+            "browser_run_js",
+            "media_transcribe",
+            "media_describe",
+            "image_analyze",
+            "text_to_speech",
+            "speech_to_text",
+            "cron_cancel",
+            "apply_patch",
+            "create_directory",
+        ] {
+            assert!(real.contains(name), "{name} should be a builtin tool");
+            assert!(!tool_hint(name).is_empty(), "{name} needs a hint");
+        }
     }
 
     #[test]
