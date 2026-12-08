@@ -676,6 +676,14 @@ Blocked work, reported by the assistant as not executed:
 
 ## Shipped in v0.10.0
 
+- Open (owner): CRM via an audited FreecoDAO Twenty MCP server; catalogue
+  entry only until the audit is done.
+- Open (owner): Akaunting's laravel.log reached 11 GB in a crash loop. Add log
+  rotation and find the loop before more tooling depends on it.
+- Open: the graphify MCP entry the host session added by hand to the owner's
+  config.toml still holds a plaintext key. Move it to the vault and the
+  `${GRAPHIFY_KEY}` form shown in freeco-ai.toml.example.
+
 ### Daemon work rescued from the October container -- ported onto main
 
 From the snapshot `rescue/daemon-work-2026-10`, re-implemented on main's
