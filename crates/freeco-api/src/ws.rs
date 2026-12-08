@@ -1112,8 +1112,17 @@ async fn handle_text_message(
                     // (canonical session writes, JSONL mirror, compaction).
                     // We don't need its result for the response event.
                     let sender_bg = Arc::clone(sender);
+                    // A worker that took this in parallel sleeps once its
+                    // task is done, as one handed a task by `agent_delegate`.
+                    let worker_bg = (target != agent_id).then(|| Arc::clone(&state.kernel));
                     tokio::spawn(async move {
-                        match handle.await {
+                        let outcome = handle.await;
+                        if let Some(kernel) = worker_bg {
+                            if !kernel.is_busy(target) {
+                                let _ = kernel.sleep_agent(target);
+                            }
+                        }
+                        match outcome {
                             Ok(Err(e)) => {
                                 warn!("Agent post-processing failed: {e}");
                                 let user_msg = classify_streaming_error(&e);
