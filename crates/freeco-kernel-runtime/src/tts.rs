@@ -3,7 +3,7 @@
 //! Auto-cascades through available providers based on configured API keys.
 
 use crate::media_understanding::local_speech_error;
-use freeco_types::config::TtsConfig;
+use freeco_types::config::{TtsConfig, TtsVoiceChoice};
 use freeco_types::media::is_local_url;
 use tracing::error;
 
@@ -128,12 +128,49 @@ impl TtsEngine {
         None
     }
 
+    /// Whether `[tts] enabled = true`.
+    pub fn is_enabled(&self) -> bool {
+        self.config.enabled
+    }
+
+    /// The longest text one request may speak, in bytes.
+    pub fn max_text_length(&self) -> usize {
+        self.config.max_text_length
+    }
+
+    /// The `[tts.voices]` model and voice for a language, but only when speech
+    /// goes to a local OpenAI-compatible service such as Speaches. The default
+    /// table names local models, which OpenAI or ElevenLabs would refuse.
+    pub fn local_voice_for_lang(&self, lang: &str) -> Option<&TtsVoiceChoice> {
+        if !matches!(self.config.provider.as_deref(), None | Some("openai")) {
+            return None;
+        }
+        let base = self.openai_base_url.as_deref().map(str::trim)?;
+        if base.is_empty() || !is_local_url(base) {
+            return None;
+        }
+        self.config.voice_for_lang(lang)
+    }
+
     /// Synthesize text to audio bytes.
     /// Auto-cascade: configured provider -> OpenAI -> ElevenLabs.
     /// Optional overrides for voice and format (per-request, from tool input).
     pub async fn synthesize(
         &self,
         text: &str,
+        voice_override: Option<&str>,
+        format_override: Option<&str>,
+    ) -> Result<TtsResult, String> {
+        self.synthesize_with_model(text, None, voice_override, format_override)
+            .await
+    }
+
+    /// As [`Self::synthesize`], with a model for this request too. The model
+    /// applies to the OpenAI-compatible path only.
+    pub async fn synthesize_with_model(
+        &self,
+        text: &str,
+        model_override: Option<&str>,
         voice_override: Option<&str>,
         format_override: Option<&str>,
     ) -> Result<TtsResult, String> {
@@ -167,7 +204,7 @@ impl TtsEngine {
 
         match provider {
             "openai" => {
-                self.synthesize_openai(text, voice_override, format_override)
+                self.synthesize_openai(text, model_override, voice_override, format_override)
                     .await
             }
             "elevenlabs" => self.synthesize_elevenlabs(text, voice_override).await,
@@ -179,6 +216,7 @@ impl TtsEngine {
     async fn synthesize_openai(
         &self,
         text: &str,
+        model_override: Option<&str>,
         voice_override: Option<&str>,
         format_override: Option<&str>,
     ) -> Result<TtsResult, String> {
@@ -193,9 +231,10 @@ impl TtsEngine {
         // Apply per-request overrides or fall back to config defaults
         let voice = voice_override.unwrap_or(&self.config.openai.voice);
         let format = format_override.unwrap_or(&self.config.openai.format);
+        let model = model_override.unwrap_or(&self.config.openai.model);
 
         let body = serde_json::json!({
-            "model": self.config.openai.model,
+            "model": model,
             "input": text,
             "voice": voice,
             "response_format": format,
@@ -605,5 +644,28 @@ mod tests {
         );
         assert!(err.contains("request failed"), "{err}");
         assert!(err.contains("no cloud service was tried"), "{err}");
+    }
+
+    /// The `[tts.voices]` table is used only for a local OpenAI-compatible
+    /// service: its default models do not exist at OpenAI or ElevenLabs.
+    #[test]
+    fn local_voice_only_for_a_local_service() {
+        let none = TtsEngine::new(enabled_config());
+        assert!(none.local_voice_for_lang("en").is_none());
+        let cloud = TtsEngine::new(enabled_config())
+            .with_base_urls(Some("https://api.example.com".into()), None);
+        assert!(cloud.local_voice_for_lang("en").is_none());
+        let local = TtsEngine::new(enabled_config())
+            .with_base_urls(Some("http://127.0.0.1:8010".into()), None);
+        assert_eq!(
+            local.local_voice_for_lang("de-CH").unwrap().voice,
+            "thorsten"
+        );
+        assert!(local.local_voice_for_lang("uk-UA").is_none());
+        let mut eleven = enabled_config();
+        eleven.provider = Some("elevenlabs".into());
+        let eleven =
+            TtsEngine::new(eleven).with_base_urls(Some("http://127.0.0.1:8010".into()), None);
+        assert!(eleven.local_voice_for_lang("en").is_none());
     }
 }

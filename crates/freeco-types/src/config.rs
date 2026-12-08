@@ -578,6 +578,12 @@ pub struct TtsConfig {
     pub max_text_length: usize,
     /// Timeout per TTS request in seconds. Default: 30.
     pub timeout_secs: u64,
+    /// The model and voice to read a reply in, by language, for the
+    /// dashboard's `POST /api/speak`. Keys are a language (`en`, `fr`, `de`)
+    /// or a language and region (`en-gb`); the region wins when both match.
+    /// The defaults are local Speaches voices. Setting `[tts.voices]` replaces
+    /// the whole table, so list every language you want.
+    pub voices: HashMap<String, TtsVoiceChoice>,
 }
 
 impl Default for TtsConfig {
@@ -589,7 +595,54 @@ impl Default for TtsConfig {
             elevenlabs: TtsElevenLabsConfig::default(),
             max_text_length: 4096,
             timeout_secs: 30,
+            voices: default_tts_voices(),
         }
+    }
+}
+
+/// One model and voice of a text-to-speech service.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TtsVoiceChoice {
+    /// Model id, for example `speaches-ai/Kokoro-82M-v1.0-ONNX-int8`.
+    pub model: String,
+    /// Voice of that model, for example `af_heart`.
+    pub voice: String,
+}
+
+/// Kokoro int8 (Apache-2.0) for English and French, Piper Thorsten (CC0) for
+/// German. All are on the bundled Speaches hand's preload list. No lessac
+/// voice: its training data is non-commercial. There is no Swiss German
+/// voice, so `de-ch` falls back to `de`.
+fn default_tts_voices() -> HashMap<String, TtsVoiceChoice> {
+    const KOKORO: &str = "speaches-ai/Kokoro-82M-v1.0-ONNX-int8";
+    let pick = |model: &str, voice: &str| TtsVoiceChoice {
+        model: model.to_string(),
+        voice: voice.to_string(),
+    };
+    HashMap::from([
+        ("en".to_string(), pick(KOKORO, "af_heart")),
+        ("en-gb".to_string(), pick(KOKORO, "bf_emma")),
+        ("fr".to_string(), pick(KOKORO, "ff_siwis")),
+        (
+            "de".to_string(),
+            pick("speaches-ai/piper-de_DE-thorsten-high", "thorsten"),
+        ),
+    ])
+}
+
+impl TtsConfig {
+    /// The voice for a language tag such as `de-CH`, `en_GB` or `fr`: the
+    /// language and region if listed, else the language alone.
+    pub fn voice_for_lang(&self, lang: &str) -> Option<&TtsVoiceChoice> {
+        let tag = lang.trim().to_ascii_lowercase().replace('_', "-");
+        if tag.is_empty() {
+            return None;
+        }
+        if let Some(v) = self.voices.get(&tag) {
+            return Some(v);
+        }
+        let base = tag.split('-').next().unwrap_or("");
+        self.voices.get(base)
     }
 }
 
@@ -4328,6 +4381,42 @@ impl KernelConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tts_default_voices_are_local_and_per_language() {
+        let tts = TtsConfig::default();
+        let kokoro = "speaches-ai/Kokoro-82M-v1.0-ONNX-int8";
+        let en = tts.voice_for_lang("en-US").unwrap();
+        assert_eq!((en.model.as_str(), en.voice.as_str()), (kokoro, "af_heart"));
+        let gb = tts.voice_for_lang("en_GB").unwrap();
+        assert_eq!(gb.voice, "bf_emma");
+        let fr = tts.voice_for_lang("fr-FR").unwrap();
+        assert_eq!((fr.model.as_str(), fr.voice.as_str()), (kokoro, "ff_siwis"));
+        // No Swiss German voice exists: de-CH falls back to German.
+        let de = tts.voice_for_lang("de-CH").unwrap();
+        assert_eq!(de.model, "speaches-ai/piper-de_DE-thorsten-high");
+        assert_eq!(de.voice, "thorsten");
+        assert!(tts.voice_for_lang("").is_none());
+        assert!(tts.voice_for_lang("xx").is_none());
+        // Never a lessac voice: its training data is non-commercial.
+        assert!(tts.voices.values().all(|v| !v.model.contains("lessac")));
+    }
+
+    #[test]
+    fn tts_config_without_voices_keeps_the_defaults() {
+        let tts: TtsConfig = toml::from_str("enabled = true").unwrap();
+        assert!(tts.enabled);
+        assert_eq!(tts.voices, TtsConfig::default().voices);
+        let custom: TtsConfig = toml::from_str(
+            "[voices.de]
+model = \"m\"
+voice = \"v\"
+",
+        )
+        .unwrap();
+        assert_eq!(custom.voices.len(), 1);
+        assert_eq!(custom.voice_for_lang("de-DE").unwrap().voice, "v");
+    }
 
     #[test]
     fn test_default_config() {
