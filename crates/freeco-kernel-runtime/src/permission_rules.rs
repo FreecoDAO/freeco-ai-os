@@ -288,16 +288,29 @@ pub fn is_read_only(tool_name: &str, input: &Value) -> bool {
     READ_ONLY_BINS.contains(&base.as_str()) && !searches_widely(&base, &argv[1..])
 }
 
+/// Tools whose effect cannot be undone: a message sent, a mail sent, a file
+/// deleted, a push, an agent killed. Each call can still be approved, but
+/// "Always allow" is never offered or stored for them, so the owner sees
+/// every one first. Without this, one "Always allow" on `channel_send` would
+/// let the agent message anyone with anything from then on.
+pub const NEVER_REMEMBER_TOOLS: &[&str] = &[
+    "channel_send",
+    "email_send",
+    "file_delete",
+    "git_push",
+    "agent_kill",
+];
+
 /// What "Always allow" stores for this call, or `None` when it may never be
 /// remembered.
 ///
-/// - Deny list: `None`.
+/// - Deny list and [`NEVER_REMEMBER_TOOLS`]: `None`.
 /// - Shell tools: the program name, plus its subcommand when the next word
 ///   is a plain word (`git log`, `cargo test`, `ls src`). A program with
 ///   subcommands and no plain subcommand (`git -C x log`) gives `None`.
 /// - Any other tool: `""`, the whole tool for this agent.
 pub fn remember_prefix(tool_name: &str, input: &Value) -> Option<String> {
-    if is_denied(tool_name, input) {
+    if is_denied(tool_name, input) || NEVER_REMEMBER_TOOLS.contains(&tool_name) {
         return None;
     }
     if !is_shell_tool(tool_name) {
@@ -444,6 +457,15 @@ mod tests {
             .as_deref(),
             Some("podman logs")
         );
+    }
+
+    #[test]
+    fn irreversible_tools_are_never_remembered() {
+        let send = json!({"channel": "telegram", "recipient": "x", "message": "hi"});
+        assert_eq!(remember_prefix("channel_send", &send), None);
+        for tool in NEVER_REMEMBER_TOOLS {
+            assert_eq!(remember_prefix(tool, &json!({})), None, "{tool}");
+        }
     }
 
     #[test]

@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   privilege changes, deleting, the network, paths that hold secrets,
   commands with shell metacharacters, and `skill_install_github`. The chat
   cards hide "Allow always" for these.
+- Calls that cannot be undone are never remembered either: `channel_send`,
+  `email_send`, `file_delete`, `git_push`, `agent_kill`. Each one is still
+  approved one at a time, so the owner sees every message before it goes.
 - Settings > Approvals lists every grant with a Revoke button
   (`GET /api/permissions/grants`, `DELETE /api/permissions/grants/{id}`).
   Storing and revoking a grant is written to the audit log.
