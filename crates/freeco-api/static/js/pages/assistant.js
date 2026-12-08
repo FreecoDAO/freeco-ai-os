@@ -412,12 +412,6 @@ function freecoAssistant() {
       }
     },
 
-    // Called by the model dropdown in the input row, which hands back an id.
-    setModel: function (id) {
-      var m = this.models.find(function (x) { return x.id === id; });
-      return this.chooseModel(m || { id: id, provider: '', label: id });
-    },
-
     // ---- Conversation ergonomics -------------------------------------
     // Everything below exists because a chat you cannot copy from, correct,
     // retry or return to is a chat that loses your work. Preserving history
