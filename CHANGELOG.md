@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The chat Browser tab shows the screenshot. It read the wrong key; the
+  daemon sends `image_base64`.
+- The tool list in the prompt names only real tools. `browser_evaluate`,
+  `browser_select`, `shell_background` and other names that do not exist
+  are gone; the real ones (`browser_run_js`, `cron_cancel`,
+  `media_transcribe` and others) have hints.
+- The prompt tells agents to diagnose with their own tools and skills first
+  (`hand_status`, `container_logs`, `crm_api`, `skill_describe`,
+  `sandbox_exec`), and to use the host shell only when none covers it.
+- After a denied approval the agent no longer suggests `auto_approve = true`
+  or `--yolo`. It explains what it wanted and never suggests turning
+  approvals off.
+- New prompt rule: never ask for a password, key, login code or card number
+  in chat, never type a password, never solve a captcha. The owner does
+  those steps and the agent continues after.
+- Browser hand: it needs a Chromium-based browser, not Python or Playwright.
+  The tool list has all 10 browser tools. The login steps in its playbook
+  and system prompt hand the login to the owner instead of typing a
+  password.
+- `docs/comparison.md`: approval gates, the org chart, CRM, accounting and
+  the Manus column now match what ships today.
+
 ## [0.10.0] - 2026-11-21
 
 ### Added

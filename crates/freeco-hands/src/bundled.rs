@@ -236,14 +236,39 @@ mod tests {
         assert_eq!(def.name, "Browser Hand");
         assert_eq!(def.category, crate::HandCategory::Productivity);
         assert!(def.skill_content.is_some());
-        assert!(!def.requires.is_empty()); // requires python3 + chromium
-        assert_eq!(def.requires.len(), 2);
-        assert!(def.tools.contains(&"browser_navigate".to_string()));
-        assert!(def.tools.contains(&"browser_click".to_string()));
-        assert!(def.tools.contains(&"browser_type".to_string()));
-        assert!(def.tools.contains(&"browser_screenshot".to_string()));
-        assert!(def.tools.contains(&"browser_read_page".to_string()));
-        assert!(def.tools.contains(&"browser_close".to_string()));
+        // The engine is native CDP: it needs a Chromium, not Python or Playwright.
+        assert_eq!(def.requires.len(), 1);
+        assert_eq!(def.requires[0].key, "chromium");
+        assert!(!def.requires[0].optional);
+        assert!(!def.requires.iter().any(|r| r.key == "python3"));
+        for tool in [
+            "browser_navigate",
+            "browser_click",
+            "browser_type",
+            "browser_screenshot",
+            "browser_read_page",
+            "browser_close",
+            "browser_scroll",
+            "browser_wait",
+            "browser_back",
+            "browser_run_js",
+        ] {
+            assert!(def.tools.contains(&tool.to_string()), "missing {tool}");
+        }
+        // The playbook never types a password and never asks for one.
+        let skill = def.skill_content.as_deref().unwrap();
+        assert!(!skill.contains("browser_type → password field"));
+        assert!(!skill.contains("Inform user, ask for credentials"));
+        assert!(skill.contains("ask the owner to do the login step themselves"));
+        assert!(!def.agent.system_prompt.contains("Fill password"));
+        assert!(!def
+            .agent
+            .system_prompt
+            .contains("ask the user for credentials"));
+        assert!(def
+            .agent
+            .system_prompt
+            .contains("Never ask for credentials in chat"));
         assert!(!def.settings.is_empty());
         assert!(!def.dashboard.metrics.is_empty());
         assert!((def.agent.temperature - 0.3).abs() < f32::EPSILON);
