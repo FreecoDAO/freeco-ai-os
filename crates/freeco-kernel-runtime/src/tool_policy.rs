@@ -379,7 +379,8 @@ const SUBTASK_RESEARCH_TOOLS: &[&str] = &[
 /// holds: running the installation, the host shell, containers and Hands,
 /// schedules, and changing agents, keys, skills or the organisation. A copy
 /// takes its orders from another model, so these stay with the agent the
-/// owner talks to.
+/// owner talks to. Posting to the task queue and publishing events are left
+/// out too: whoever picks those up runs outside the copy's limits.
 pub const SUBTASK_DENY: &[&str] = &[
     "shell_exec",
     "agent_spawn",
@@ -401,6 +402,8 @@ pub const SUBTASK_DENY: &[&str] = &[
     "session_fork",
     "session_rename",
     "system_audit",
+    "task_post",
+    "event_publish",
 ];
 
 /// Name prefixes no limited copy gets: host processes, containers, Hands
@@ -834,6 +837,8 @@ mod tests {
             "container_restart",
             "hand_activate",
             "system_audit",
+            "task_post",
+            "event_publish",
         ] {
             assert!(!child.iter().any(|t| t == tool), "worker copy holds {tool}");
         }
