@@ -1280,6 +1280,7 @@ function chatPage() {
         // while away, or a reload during a run. Say so and pick the reply up
         // when it lands, rather than show a thread that looks ignored.
         if (data.busy || parked) this._watchBusy(agentId, this.sessionId);
+        this._restoreMidTurn(agentId, this.sessionId);
       } catch (e) {
         if (gen === this._historyGen) {
           FreecoToast.error('Could not load this conversation: ' + (e.message || 'error'));
@@ -1874,6 +1875,7 @@ function chatPage() {
     _parkCurrentChat: function() {
       var agent = this.currentAgent;
       this._stopBusyWatch();
+      this._stopMidTurnPoll();
       this._clearTypingTimeout();
       var queue = this.messageQueue.slice();
       var wasSending = this.sending;
@@ -1883,7 +1885,7 @@ function chatPage() {
       // Everything typed here that the server has not answered yet, so it is
       // still on screen when the user comes back before its turn is saved.
       var unanswered = this.messages
-        .filter(function(m) { return m.role === 'user' && m.pending; })
+        .filter(function(m) { return m.role === 'user' && m.pending && !m.midTurn && !m.injected; })
         .map(function(m) { return m.text; });
       var key = this._parkKey(agent.id, this.sessionId);
       var parked = this._parked[key] || { texts: [], sending: 0 };
@@ -1959,6 +1961,8 @@ function chatPage() {
         if (!here()) { self._stopBusyWatch(); return; }
         var parked = self._parked[key];
         if (parked && parked.sending > 0) return;
+        // Still queued on the server: its turn has not started yet.
+        if (self._midTurnWaiting().length) return;
         try {
           var url = '/api/agents/' + encodeURIComponent(agentId) + '/session';
           if (sessionId) url += '?session_id=' + encodeURIComponent(sessionId);
@@ -1982,9 +1986,131 @@ function chatPage() {
 
     // Process queued messages after current response completes
     _processQueue: function() {
+      // Messages the run ended before reading are sent by the server as the
+      // next turn: watch for that reply instead of looking finished.
+      if (!this.sending && this.currentAgent && this._midTurnWaiting().length) {
+        this._watchBusy(this.currentAgent.id, this.sessionId);
+        return;
+      }
       if (!this.messageQueue.length || this.sending) return;
       var next = this.messageQueue.shift();
       this._sendPayload(next.text, next.files, next.images);
+    },
+
+    // -- Messages sent while the agent is answering --------------------------
+    //
+    // Handed to the server at once (POST /pending). The running turn reads
+    // them at its next step -- after the current tool call or model reply --
+    // and the server keeps them meanwhile, so switching screens or reloading
+    // loses nothing. Shown at once as sent, marked queued with a Cancel
+    // until the turn has read them. What the turn never reads, the server
+    // sends as the next turn.
+    _midTurnPoll: null,
+
+    queuedCount: function() {
+      return this.messageQueue.length + this._midTurnWaiting().length;
+    },
+
+    _midTurnWaiting: function() {
+      return this.messages.filter(function(m) { return m.queued && m.midTurn; });
+    },
+
+    _sendMidTurn: async function(text, files, images, bubble) {
+      var agentId = this.currentAgent.id;
+      var sessionId = this.sessionId;
+      var body = { message: text };
+      if (sessionId) body.session_id = sessionId;
+      if (files && files.length) body.attachments = files;
+      var res = null;
+      try {
+        res = await FreecoAPI.post('/api/agents/' + encodeURIComponent(agentId) + '/pending', body);
+      } catch (e) { res = null; }
+      var here = this.currentAgent && this.currentAgent.id === agentId && this.sessionId === sessionId;
+      if (res && res.status === 'pending' && res.pending) {
+        // On the server now: shown again from there if the user comes back.
+        if (here && bubble) {
+          bubble.queued = true;
+          bubble.midTurn = { id: res.pending.id, sessionId: res.session_id };
+          this._startMidTurnPoll();
+        }
+        return;
+      }
+      if (!here) {
+        if (!res) FreecoToast.error('A message to ' + this._agentName(agentId) + ' was not sent.');
+        return;
+      }
+      // The run ended meanwhile: an ordinary message.
+      if (res && res.status === 'idle' && !this.sending) {
+        this._sendPayload(text, files, images);
+        return;
+      }
+      // The server's queue could not be reached: send it after this run.
+      this.messageQueue.push({ text: text, files: files, images: images });
+    },
+
+    _startMidTurnPoll: function() {
+      if (this._midTurnPoll) return;
+      var self = this;
+      this._midTurnPoll = setInterval(function() { self._refreshMidTurn(); }, 2000);
+    },
+
+    _stopMidTurnPoll: function() {
+      if (this._midTurnPoll) { clearInterval(this._midTurnPoll); this._midTurnPoll = null; }
+    },
+
+    // Which of the queued messages the running turn has read by now.
+    _refreshMidTurn: async function() {
+      var waiting = this._midTurnWaiting();
+      if (!waiting.length || !this.currentAgent) { this._stopMidTurnPoll(); return; }
+      var agentId = this.currentAgent.id;
+      var sid = waiting[0].midTurn.sessionId;
+      var data;
+      try {
+        data = await FreecoAPI.get('/api/agents/' + encodeURIComponent(agentId) + '/pending?session_id=' + encodeURIComponent(sid || ''));
+      } catch (e) { return; }
+      if (!this.currentAgent || this.currentAgent.id !== agentId) return;
+      var ids = ((data && data.pending) || []).map(function(p) { return p.id; });
+      waiting.forEach(function(m) {
+        if (ids.indexOf(m.midTurn.id) === -1) { m.queued = false; m.midTurn = null; m.injected = true; }
+      });
+    },
+
+    // Put back what the server still holds for this conversation: after a
+    // reload, or coming back to a chat left while it worked.
+    _restoreMidTurn: async function(agentId, sessionId) {
+      var data;
+      try {
+        var url = '/api/agents/' + encodeURIComponent(agentId) + '/pending';
+        if (sessionId) url += '?session_id=' + encodeURIComponent(sessionId);
+        data = await FreecoAPI.get(url);
+      } catch (e) { return; }
+      if (!data || !this.currentAgent || this.currentAgent.id !== agentId || this.sessionId !== sessionId) return;
+      var self = this;
+      var shown = this._midTurnWaiting().map(function(m) { return m.midTurn.id; });
+      (data.pending || []).forEach(function(p) {
+        if (shown.indexOf(p.id) !== -1) return;
+        self.messages.push({ id: ++msgId, role: 'user', text: p.text, meta: '', tools: [], images: [],
+          ts: Date.parse(p.sent_at) || Date.now(), pending: true, queued: true,
+          midTurn: { id: p.id, sessionId: data.session_id } });
+      });
+      if (this._midTurnWaiting().length) {
+        this._startMidTurnPoll();
+        if (!this.sending) this._watchBusy(agentId, sessionId);
+      }
+    },
+
+    cancelMidTurn: async function(msg) {
+      if (!msg || !msg.midTurn || !this.currentAgent) return;
+      var url = '/api/agents/' + encodeURIComponent(this.currentAgent.id) + '/pending/' + msg.midTurn.id +
+        '?session_id=' + encodeURIComponent(msg.midTurn.sessionId || '');
+      try {
+        await FreecoAPI.del(url);
+        this.messages = this.messages.filter(function(m) { return m !== msg; });
+      } catch (e) {
+        // Too late: the agent has read it.
+        msg.queued = false; msg.midTurn = null; msg.injected = true;
+        FreecoToast.info('The agent has already read that message.');
+      }
     },
 
     async sendMessage() {
@@ -2061,9 +2187,12 @@ function chatPage() {
       this.scrollToBottom(true);
       localStorage.setItem('of-first-msg', 'true');
 
-      // If already streaming, queue this message
+      // The agent is still answering: hand the message to the server now.
+      // The running turn reads it at its next step, the way Claude Code
+      // does, instead of it waiting in this browser for the whole run (and
+      // being lost when the user switched screens).
       if (this.sending) {
-        this.messageQueue.push({ text: finalText, files: uploadedFiles, images: msgImages });
+        this._sendMidTurn(finalText, uploadedFiles, msgImages, this.messages[this.messages.length - 1]);
         return;
       }
 
@@ -2142,12 +2271,49 @@ function chatPage() {
       }).catch(function(e) { FreecoToast.error('Stop failed: ' + e.message); });
     },
 
+    // Stop sign, not a kill: the running turn stops and the agent is paused.
+    // It keeps its conversations and memory and comes back with Resume (or
+    // the next message to it). Deleting is the separate, confirmed action
+    // below, in the conversation menu.
+    async pauseAgent() {
+      if (!this.currentAgent) return;
+      var agent = this.currentAgent;
+      try {
+        await FreecoAPI.post('/api/agents/' + agent.id + '/pause', {});
+        agent.state = 'Suspended';
+        this.messages = this.messages.filter(function(m) { return !m.thinking && !m.streaming && !(m.queued && m.midTurn); });
+        this.messageQueue = [];
+        this.sending = false;
+        this._stopBusyWatch();
+        this._stopMidTurnPoll();
+        this.messages.push({ id: ++msgId, role: 'system', text: agent.name + ' is paused. Nothing was deleted; Resume brings it back.', meta: '', tools: [], ts: Date.now() });
+        this.scrollToBottom();
+        Alpine.store('app').refreshAgents();
+      } catch (e) {
+        FreecoToast.error('Could not pause ' + agent.name + ': ' + e.message);
+      }
+    },
+
+    async resumeAgent() {
+      if (!this.currentAgent) return;
+      var agent = this.currentAgent;
+      try {
+        await FreecoAPI.post('/api/agents/' + agent.id + '/resume', {});
+        agent.state = 'Running';
+        FreecoToast.success(agent.name + ' resumed');
+        Alpine.store('app').refreshAgents();
+      } catch (e) {
+        FreecoToast.error('Could not resume ' + agent.name + ': ' + e.message);
+      }
+    },
+
+    // Delete the agent for good. Confirmed, and refused by the server for
+    // the protected assistant.
     killAgent() {
       if (!this.currentAgent) return;
       var self = this;
-      var t = typeof window.t === 'function' ? window.t : function(s) { return s; };
       var name = this.currentAgent.name;
-      FreecoToast.confirm(t('chat.stop_agent_title'), t('chat.stop_agent_confirm') + ' "' + name + '"?', async function() {
+      FreecoToast.confirm('Delete agent', 'Delete agent "' + name + '"? It is shut down and removed with its conversations. To stop it without losing anything, use Pause instead.', async function() {
         try {
           await FreecoAPI.del('/api/agents/' + self.currentAgent.id);
           FreecoAPI.wsDisconnect();
@@ -2155,10 +2321,10 @@ function chatPage() {
           self.currentAgent = null;
           self.messages = [];
           try { localStorage.removeItem('of-active-agent'); } catch(e) { /* ignore */ }
-          FreecoToast.success(t('chat.agent_stopped') + ' "' + name + '"');
+          FreecoToast.success('Agent "' + name + '" deleted');
           Alpine.store('app').refreshAgents();
         } catch(e) {
-          FreecoToast.error(t('chat.stop_agent_failed') + ': ' + e.message);
+          FreecoToast.error('Could not delete the agent: ' + e.message);
         }
       });
     },

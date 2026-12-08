@@ -5437,6 +5437,23 @@ impl FreecoKernel {
         Ok(name)
     }
 
+    /// Pause an agent like a stop sign: its running turn is stopped, what was
+    /// waiting for that turn is dropped, and it is put to sleep. The agent,
+    /// its conversations and its memory all stay; [`Self::activate_agent`]
+    /// (Resume) brings it back. Never deletes anything, so it is safe on the
+    /// protected assistant too.
+    pub fn pause_agent(&self, agent_id: AgentId) -> KernelResult<String> {
+        // Dropped before and after the stop: a message whose turn ends with
+        // the stop would otherwise be sent as the next turn and wake it.
+        let mut dropped = freeco_kernel_runtime::mid_turn::clear_agent(agent_id);
+        let stopped = self.stop_agent_run(agent_id).unwrap_or(false);
+        dropped += freeco_kernel_runtime::mid_turn::clear_agent(agent_id);
+        let name = self.sleep_agent(agent_id)?;
+        info!(agent = %name, id = %agent_id, run_stopped = stopped, dropped,
+              "Agent paused");
+        Ok(name)
+    }
+
     /// A message to a sleeping agent wakes it rather than failing.
     fn wake_if_asleep(&self, agent_id: AgentId) {
         if self
@@ -13319,6 +13336,34 @@ images = ["ghcr.io/freecodao/*"]
         assert!(!is_asleep(&entry.manifest));
 
         assert!(KernelHandle::sleep_agent(&kernel, "ghost").is_err());
+        kernel.shutdown();
+    }
+
+    #[test]
+    fn pausing_keeps_the_agent_and_resume_brings_it_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kernel = boot_test_kernel(&tmp, "freeco-kernel-pause-test");
+        let agent = register_test_agent(&kernel, "FreEco.ai Assistant");
+        let session = kernel.registry.get(agent).unwrap().session_id;
+        freeco_kernel_runtime::mid_turn::push(agent, session, "waiting", Vec::new());
+
+        kernel.pause_agent(agent).expect("pause");
+        let entry = kernel
+            .registry
+            .get(agent)
+            .expect("a paused agent is kept, never killed");
+        assert_eq!(entry.state, AgentState::Suspended);
+        assert_eq!(entry.session_id, session, "its conversation stays");
+        assert!(is_asleep(&entry.manifest));
+        assert!(
+            freeco_kernel_runtime::mid_turn::list(session).is_empty(),
+            "what waited for it does not restart it"
+        );
+
+        kernel.activate_agent(agent).expect("resume");
+        let entry = kernel.registry.get(agent).unwrap();
+        assert_eq!(entry.state, AgentState::Running);
+        assert!(!is_asleep(&entry.manifest));
         kernel.shutdown();
     }
 
