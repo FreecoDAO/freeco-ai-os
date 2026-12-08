@@ -123,7 +123,17 @@ impl SkillRegistry {
     /// can override bundled ones. Runs prompt injection scan even on bundled skills
     /// as a defense-in-depth measure.
     pub fn load_bundled(&mut self) -> usize {
-        let bundled = bundled::bundled_skills();
+        // Bundled skills, then the hand playbooks so every agent can read them.
+        let mut bundled: Vec<(String, String)> = bundled::bundled_skills()
+            .into_iter()
+            .map(|(n, c)| (n.to_string(), c.to_string()))
+            .collect();
+        for (name, description, content) in bundled::hand_playbooks() {
+            bundled.push((
+                name.to_string(),
+                bundled::hand_playbook_skillmd(name, description, content),
+            ));
+        }
         let mut count = 0;
 
         for (name, content) in &bundled {
