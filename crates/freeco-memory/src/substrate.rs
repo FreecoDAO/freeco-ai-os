@@ -4,6 +4,7 @@
 //! session store, and consolidation engine behind a single async API.
 
 use crate::consolidation::ConsolidationEngine;
+use crate::grants::GrantStore;
 use crate::knowledge::KnowledgeStore;
 use crate::migration::run_migrations;
 use crate::org::OrgStore;
@@ -39,6 +40,7 @@ pub struct MemorySubstrate {
     tenancy: TenancyStore,
     consolidation: ConsolidationEngine,
     usage: UsageStore,
+    grants: GrantStore,
 }
 
 impl MemorySubstrate {
@@ -75,6 +77,7 @@ impl MemorySubstrate {
             org: OrgStore::new(Arc::clone(&shared)),
             tenancy: TenancyStore::new(Arc::clone(&shared)),
             usage: UsageStore::new(Arc::clone(&shared)),
+            grants: GrantStore::new(Arc::clone(&shared)),
             consolidation: ConsolidationEngine::new(shared, decay_rate),
         })
     }
@@ -130,8 +133,14 @@ impl MemorySubstrate {
             org: OrgStore::new(Arc::clone(&shared)),
             tenancy: TenancyStore::new(Arc::clone(&shared)),
             usage: UsageStore::new(Arc::clone(&shared)),
+            grants: GrantStore::new(Arc::clone(&shared)),
             consolidation: ConsolidationEngine::new(shared, decay_rate),
         })
+    }
+
+    /// Remembered "Always allow" answers (permission grants).
+    pub fn grants(&self) -> &GrantStore {
+        &self.grants
     }
 
     /// Get a reference to the usage store.

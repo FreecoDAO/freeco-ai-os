@@ -378,6 +378,30 @@ pub trait KernelHandle: Send + Sync {
         Ok(true) // Default: auto-approve
     }
 
+    /// [`request_approval`](Self::request_approval), saying what "Always
+    /// allow" would store for this call (`permission_rules::remember_prefix`).
+    /// `None` means the call can never be remembered. Handles without a
+    /// grant store ignore it.
+    async fn request_approval_rememberable(
+        &self,
+        agent_id: &str,
+        tool_name: &str,
+        action_summary: &str,
+        purpose: Option<&str>,
+        remember_prefix: Option<&str>,
+    ) -> Result<bool, String> {
+        let _ = remember_prefix;
+        self.request_approval(agent_id, tool_name, action_summary, purpose)
+            .await
+    }
+
+    /// Whether the owner already chose "Always allow" for this agent, tool
+    /// and command prefix. Default: no grants.
+    fn has_permission_grant(&self, agent_id: &str, tool_name: &str, command_prefix: &str) -> bool {
+        let _ = (agent_id, tool_name, command_prefix);
+        false
+    }
+
     /// Scan the skills in a GitHub repository without installing anything.
     /// Returns the pinned commit plus a security report per skill.
     async fn skill_github_preview(&self, source: &str) -> Result<serde_json::Value, String> {

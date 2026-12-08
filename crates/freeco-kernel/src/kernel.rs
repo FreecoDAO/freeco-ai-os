@@ -10090,6 +10090,64 @@ impl FreecoKernel {
     }
 }
 
+impl FreecoKernel {
+    /// Approve a pending request. With `remember`, also store the owner's
+    /// "Always allow" for its agent, tool and command prefix. A request on
+    /// the deny list carries no prefix and is approved once only.
+    pub fn approve_pending(
+        &self,
+        request_id: uuid::Uuid,
+        remember: bool,
+        decided_by: &str,
+    ) -> Result<
+        (
+            freeco_types::approval::ApprovalResponse,
+            Option<freeco_memory::grants::PermissionGrant>,
+        ),
+        String,
+    > {
+        let request = self.approval_manager.pending_request(request_id);
+        let response = self.approval_manager.resolve(
+            request_id,
+            freeco_types::approval::ApprovalDecision::Approved,
+            Some(decided_by.to_string()),
+        )?;
+        let grant = match request {
+            Some(req) if remember => match req.remember_prefix.as_deref() {
+                Some(prefix) => match self.memory.grants().add(
+                    &req.agent_id,
+                    &req.tool_name,
+                    prefix,
+                    Some(decided_by),
+                ) {
+                    Ok(g) => {
+                        info!(
+                            agent_id = %req.agent_id,
+                            tool_name = %req.tool_name,
+                            prefix,
+                            "Permission grant stored"
+                        );
+                        self.audit_log.record(
+                            req.agent_id.clone(),
+                            freeco_kernel_runtime::audit::AuditAction::ConfigChange,
+                            format!("permission grant stored: {} '{}'", req.tool_name, prefix),
+                            "ok",
+                        );
+                        Some(g)
+                    }
+                    Err(e) => {
+                        warn!(error = %e, "Could not store permission grant");
+                        None
+                    }
+                },
+                None => None,
+            },
+            _ => None,
+        };
+        Ok((response, grant))
+    }
+}
+
 #[async_trait]
 impl KernelHandle for FreecoKernel {
     /// Build the gateway lazily, once, over the same database as everything
@@ -11453,6 +11511,25 @@ impl KernelHandle for FreecoKernel {
         action_summary: &str,
         purpose: Option<&str>,
     ) -> Result<bool, String> {
+        // No prefix: a request made this way can never be remembered.
+        self.request_approval_rememberable(agent_id, tool_name, action_summary, purpose, None)
+            .await
+    }
+
+    fn has_permission_grant(&self, agent_id: &str, tool_name: &str, command_prefix: &str) -> bool {
+        self.memory
+            .grants()
+            .has(agent_id, tool_name, command_prefix)
+    }
+
+    async fn request_approval_rememberable(
+        &self,
+        agent_id: &str,
+        tool_name: &str,
+        action_summary: &str,
+        purpose: Option<&str>,
+        remember_prefix: Option<&str>,
+    ) -> Result<bool, String> {
         use freeco_types::approval::{ApprovalDecision, ApprovalRequest as TypedRequest};
 
         // Hand agents are curated trusted packages — auto-approve tool execution.
@@ -11497,6 +11574,7 @@ impl KernelHandle for FreecoKernel {
             risk_level: crate::approval::ApprovalManager::classify_risk(tool_name),
             requested_at: chrono::Utc::now(),
             timeout_secs: policy.timeout_secs,
+            remember_prefix: remember_prefix.map(str::to_string),
         };
 
         let decision = self.approval_manager.request_approval(req).await;
@@ -14773,6 +14851,162 @@ system_prompt = "You are a test agent."
             !names.contains(&"skill_execute".to_string()),
             "skill_execute runs code and must stay opt-in"
         );
+
+        kernel.shutdown();
+    }
+
+    /// Wait until the kernel holds a pending approval, and return its id.
+    async fn first_pending_approval(kernel: &FreecoKernel) -> uuid::Uuid {
+        for _ in 0..500 {
+            if let Some(req) = kernel.approval_manager.list_pending().first() {
+                return req.id;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("no approval request arrived");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn always_allow_stores_a_grant_and_revoke_removes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kernel = Arc::new(boot_test_kernel(&tmp, "freeco-kernel-grant-test"));
+
+        // "Always allow" on a call that can be remembered stores a grant.
+        let k = Arc::clone(&kernel);
+        let waiting = tokio::spawn(async move {
+            k.request_approval_rememberable(
+                "agent-1",
+                "shell_exec",
+                "shell_exec: git log",
+                None,
+                Some("git log"),
+            )
+            .await
+        });
+        let id = first_pending_approval(&kernel).await;
+        let (_, grant) = kernel.approve_pending(id, true, "owner").unwrap();
+        let grant = grant.expect("remember stores a grant");
+        assert_eq!(waiting.await.unwrap(), Ok(true));
+        assert_eq!(grant.command_prefix, "git log");
+        assert!(kernel.has_permission_grant("agent-1", "shell_exec", "git log"));
+        assert!(!kernel.has_permission_grant("agent-1", "shell_exec", "git push"));
+
+        // A call on the deny list carries no prefix: approved once, never stored.
+        let k = Arc::clone(&kernel);
+        let waiting = tokio::spawn(async move {
+            k.request_approval_rememberable(
+                "agent-1",
+                "shell_exec",
+                "shell_exec: rm -rf build",
+                None,
+                None,
+            )
+            .await
+        });
+        let id = first_pending_approval(&kernel).await;
+        let (_, none) = kernel.approve_pending(id, true, "owner").unwrap();
+        assert!(none.is_none());
+        assert_eq!(waiting.await.unwrap(), Ok(true));
+        assert_eq!(kernel.memory.grants().list().unwrap().len(), 1);
+
+        // Revoking it means the next call asks again.
+        assert!(kernel.memory.grants().revoke(&grant.id).unwrap());
+        assert!(!kernel.has_permission_grant("agent-1", "shell_exec", "git log"));
+
+        kernel.shutdown();
+    }
+
+    /// The shipped Concierge gets its toolbox and the hand playbooks, and no
+    /// admin tools: those come only with the CEO role.
+    #[test]
+    fn the_concierge_has_its_toolbox_and_no_admin_tools() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kernel = boot_test_kernel(&tmp, "freeco-concierge-toolbox");
+
+        let manifest: AgentManifest =
+            toml::from_str(include_str!("../../../agents/freeco-concierge/agent.toml"))
+                .expect("concierge manifest parses");
+        assert!(manifest.capabilities.shell.is_empty(), "no host shell");
+        assert!(!manifest.capabilities.agent_spawn);
+        assert!(
+            !manifest.tags.iter().any(|t| t.eq_ignore_ascii_case("ceo")),
+            "the manifest must not carry the CEO role"
+        );
+        let agent_id = kernel.spawn_agent(manifest).expect("concierge spawns");
+
+        let names: Vec<String> = kernel
+            .available_tools(agent_id)
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        for tool in [
+            "web_search",
+            "web_fetch",
+            "browser_navigate",
+            "browser_read_page",
+            "browser_click",
+            "browser_type",
+            "browser_screenshot",
+            "crm_api",
+            "accounting_api",
+            "sandbox_exec",
+            "hand_list",
+            "hand_status",
+            "schedule_create",
+            "schedule_list",
+            "schedule_delete",
+            "knowledge_add_entity",
+            "knowledge_add_relation",
+            "knowledge_query",
+            "channel_send",
+            "skill_list",
+            "skill_describe",
+            "agent_delegate",
+        ] {
+            assert!(names.iter().any(|n| n == tool), "concierge lacks {tool}");
+        }
+        for tool in [
+            "shell_exec",
+            "process_start",
+            "hand_activate",
+            "hand_deactivate",
+            "container_list",
+            "container_logs",
+            "container_start",
+            "container_stop",
+            "container_restart",
+            "agent_spawn",
+            "agent_kill",
+            "agent_set_model",
+            "agent_skills_set",
+            "provider_key_set",
+            "skill_reload",
+            "skill_install_github",
+            "system_audit",
+            // Shell and Python skills run on the host.
+            "skill_execute",
+            // Cron delivery writes host files and messages anyone unasked.
+            "cron_create",
+            "cron_cancel",
+        ] {
+            assert!(
+                !names.iter().any(|n| n == tool),
+                "concierge must not have {tool}"
+            );
+        }
+
+        // channel_send speaks for the owner, so it asks first by default.
+        assert!(kernel.approval_manager.requires_approval("channel_send"));
+
+        // The hand playbooks are skills the Concierge can read.
+        let registry = kernel
+            .skill_registry
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        for (name, _, _) in freeco_skills::bundled::hand_playbooks() {
+            assert!(registry.get(name).is_some(), "{name} not readable");
+        }
+        drop(registry);
 
         kernel.shutdown();
     }
