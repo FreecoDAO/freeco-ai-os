@@ -723,6 +723,11 @@ struct DelegateCleanup {
     kernel: Option<Arc<FreecoKernel>>,
     handoff_id: String,
     worker: Option<AgentId>,
+    /// The hand-off's card on the task queue. The run takes it out and closes
+    /// it with the real outcome; if the run is cut off first (the caller
+    /// paused or stopped), the guard closes it as stopped, so it does not
+    /// stay "in progress" on the board until the next restart.
+    card: Option<String>,
 }
 
 impl DelegateCleanup {
@@ -734,6 +739,23 @@ impl DelegateCleanup {
             return;
         };
         kernel.finish_handoff(&self.handoff_id, ok, None);
+        if let Some(card) = self.card.take() {
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                let k = Arc::clone(&kernel);
+                runtime.spawn(async move {
+                    let outcome = if ok {
+                        Ok("")
+                    } else if cut {
+                        Err("stopped")
+                    } else {
+                        Err("failed")
+                    };
+                    if let Err(e) = k.memory.task_finish_handoff(&card, outcome).await {
+                        warn!(card = %card, "Could not close the hand-off's card: {e}");
+                    }
+                });
+            }
+        }
         let Some(worker) = self.worker else {
             return;
         };
@@ -10472,6 +10494,7 @@ impl KernelHandle for FreecoKernel {
             kernel: self.self_handle.get().and_then(|w| w.upgrade()),
             handoff_id,
             worker: is_worker(&target.manifest).then_some(target_id),
+            card,
         };
         let tools_granted = scope.as_ref().map(|s| s.tools.len());
         let tokens = scope.as_ref().map(|s| Arc::clone(&s.tokens));
@@ -10492,6 +10515,7 @@ impl KernelHandle for FreecoKernel {
                     result.map_err(|e| format!("{} could not finish it: {e}", target.name))
                 }
                 Err(_) => {
+                    let card = cleanup.card.take();
                     cleanup.finish(false, true);
                     if let Some(card) = &card {
                         if let Err(e) = self.memory.task_finish_handoff(card, Err("timeout")).await
@@ -10509,7 +10533,7 @@ impl KernelHandle for FreecoKernel {
                 }
             },
         };
-        if let Some(card) = &card {
+        if let Some(card) = &cleanup.card.take() {
             // The reason is stored as its kind only, as in the audit trail:
             // the full text can quote a provider's response or a key.
             let failure = result
@@ -12944,6 +12968,41 @@ images = ["ghcr.io/freecodao/*"]
 
         // Unknown agent ID: rejected.
         assert!(kernel.activate_agent(AgentId::new()).is_err());
+
+        kernel.shutdown();
+    }
+
+    /// A hand-off cut off before it ends (the caller paused or stopped, so its
+    /// future is dropped) still closes its card, as stopped, instead of
+    /// leaving it "in progress" until the next restart.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cut_off_hand_off_closes_its_card() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kernel = Arc::new(boot_test_kernel(&tmp, "freeco-kernel-cut-card"));
+        let card = kernel
+            .memory
+            .task_start_handoff("Research", "", "helper", "lead", None, "s-1")
+            .await
+            .unwrap();
+
+        drop(DelegateCleanup {
+            kernel: Some(Arc::clone(&kernel)),
+            handoff_id: "h-1".to_string(),
+            worker: None,
+            card: Some(card.clone()),
+        });
+
+        let mut status = String::new();
+        for _ in 0..200 {
+            let row = kernel.memory.task_get(&card).await.unwrap().unwrap();
+            status = row["status"].as_str().unwrap_or("").to_string();
+            if status != "in_progress" {
+                assert_eq!(row["last_error"], "stopped");
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(status, "failed");
 
         kernel.shutdown();
     }
