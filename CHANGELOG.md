@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `agent_delegate` forks limited copies of the caller. Leave `agent` out and
+  give each task a `profile`: `explore` (read files and memory, change
+  nothing), `research` (explore plus the web) or `worker` (the caller's tools
+  minus admin, host shell, Hands, containers and schedules). A copy without a
+  profile is a worker. A copy's tools are always a subset of the caller's,
+  checked with the same capability subset check used for spawning a child
+  agent, and enforced both in the tool list the model sees and when a call
+  runs. A copy of a copy cannot fork again (depth 2).
+- Each delegated task has its own time limit (`timeout_secs`, default 300 s,
+  sized so all rounds fit the call's own limit) and each copy its own token
+  cap (`max_tokens`, default 60000, at most 150000). A task that runs out
+  reports an error naming its conversation; the other results are kept. At
+  most 4 tasks run at once and results come back in the order given.
+- `context: "auto"` gives delegated tasks a short brief of the asking
+  conversation (last six messages, cut short), marked as data.
+- Bundled skill `plan-split-delegate-gather`: when to split work, how to
+  write task briefs and pick profiles, and how to merge the answers with
+  their sources. Agents that can delegate get a short "Splitting work" rule
+  in their prompt pointing to it.
+
+### Fixed
+
+- A delegated task that is cut off (its time limit, or the asking agent
+  stopped) now closes its hand-off as failed and puts its worker copy back to
+  sleep; before, both stayed open until a restart.
+- A worker copy of the CEO no longer inherits the `ceo` tag and with it every
+  management tool.
+
 ## [0.10.0] - 2026-11-21
 
 ### Added

@@ -90,7 +90,7 @@ fn timeout_message(tool_name: &str, timeout_secs: u64) -> String {
     }
 }
 
-fn tool_timeout_for(tool_name: &str) -> Option<Duration> {
+pub(crate) fn tool_timeout_for(tool_name: &str) -> Option<Duration> {
     let secs = match tool_name {
         "agent_send" | "agent_delegate" | "agent_spawn" => env_timeout_secs_with_legacy(
             "FREECO_AI_AGENT_TOOL_TIMEOUT_SECS",
