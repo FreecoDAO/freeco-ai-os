@@ -235,6 +235,7 @@ mod tests {
         let mgr = default_manager();
         assert!(mgr.requires_approval("shell_exec"));
         assert!(mgr.requires_approval("browser_run_js"));
+        assert!(mgr.requires_approval("channel_send"));
         assert!(!mgr.requires_approval("browser_read_page"));
         assert!(!mgr.requires_approval("file_read"));
     }
@@ -485,7 +486,11 @@ mod tests {
         let policy = mgr.policy();
         assert_eq!(
             policy.require_approval,
-            vec!["shell_exec".to_string(), "browser_run_js".to_string()]
+            vec![
+                "shell_exec".to_string(),
+                "browser_run_js".to_string(),
+                "channel_send".to_string()
+            ]
         );
         // Four hours, not sixty seconds. A minute was long enough only if the
         // user happened to be watching the screen at that moment; otherwise
