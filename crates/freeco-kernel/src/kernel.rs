@@ -6453,6 +6453,18 @@ impl FreecoKernel {
     /// Iterates the agent registry and starts background tasks for agents with
     /// `Continuous`, `Periodic`, or `Proactive` schedules.
     pub fn start_background_agents(self: &Arc<Self>) {
+        // Hand-offs run inside the daemon, so any still marked in progress
+        // lost their run when it last stopped. Here and not at boot: a CLI
+        // that boots a kernel beside a running daemon must not touch the
+        // daemon's live hand-offs.
+        match self.memory.task_interrupt_handoffs() {
+            Ok(0) => {}
+            Ok(n) => warn!(
+                "{n} hand-off(s) were still running when the daemon stopped; marked interrupted"
+            ),
+            Err(e) => warn!("Could not check for interrupted hand-offs: {e}"),
+        }
+
         // Restore previously active hands from persisted state
         let state_path = self.config.home_dir.join("hand_state.json");
         let saved_hands = freeco_hands::registry::HandRegistry::load_state_with_pause(&state_path);
@@ -9910,6 +9922,64 @@ impl FreecoKernel {
     }
 }
 
+impl FreecoKernel {
+    /// Approve a pending request. With `remember`, also store the owner's
+    /// "Always allow" for its agent, tool and command prefix. A request on
+    /// the deny list carries no prefix and is approved once only.
+    pub fn approve_pending(
+        &self,
+        request_id: uuid::Uuid,
+        remember: bool,
+        decided_by: &str,
+    ) -> Result<
+        (
+            freeco_types::approval::ApprovalResponse,
+            Option<freeco_memory::grants::PermissionGrant>,
+        ),
+        String,
+    > {
+        let request = self.approval_manager.pending_request(request_id);
+        let response = self.approval_manager.resolve(
+            request_id,
+            freeco_types::approval::ApprovalDecision::Approved,
+            Some(decided_by.to_string()),
+        )?;
+        let grant = match request {
+            Some(req) if remember => match req.remember_prefix.as_deref() {
+                Some(prefix) => match self.memory.grants().add(
+                    &req.agent_id,
+                    &req.tool_name,
+                    prefix,
+                    Some(decided_by),
+                ) {
+                    Ok(g) => {
+                        info!(
+                            agent_id = %req.agent_id,
+                            tool_name = %req.tool_name,
+                            prefix,
+                            "Permission grant stored"
+                        );
+                        self.audit_log.record(
+                            req.agent_id.clone(),
+                            freeco_kernel_runtime::audit::AuditAction::ConfigChange,
+                            format!("permission grant stored: {} '{}'", req.tool_name, prefix),
+                            "ok",
+                        );
+                        Some(g)
+                    }
+                    Err(e) => {
+                        warn!(error = %e, "Could not store permission grant");
+                        None
+                    }
+                },
+                None => None,
+            },
+            _ => None,
+        };
+        Ok((response, grant))
+    }
+}
+
 #[async_trait]
 impl KernelHandle for FreecoKernel {
     /// Build the gateway lazily, once, over the same database as everything
@@ -10171,6 +10241,7 @@ impl KernelHandle for FreecoKernel {
 
         // Filed where the asking conversation is filed, so the project page
         // shows the lead's chat and every task it handed out together.
+        let mut team_for_card: Option<String> = None;
         if let Some(parent) = current_conversation() {
             let org = self.memory.org();
             if let Ok(Some((project_id, team_id))) = org.session_scope(&parent.0.to_string()) {
@@ -10181,8 +10252,34 @@ impl KernelHandle for FreecoKernel {
                         team_id.as_deref(),
                     );
                 }
+                team_for_card = team_id;
             }
         }
+
+        // A card on the task queue for as long as the task runs, so it shows
+        // on the board and a restart mid-run leaves a record of it. The
+        // hand-off goes ahead without one if it cannot be written.
+        let card = match self
+            .memory
+            .task_start_handoff(
+                title,
+                task,
+                &target_id.to_string(),
+                &caller
+                    .as_ref()
+                    .map(|c| c.id.to_string())
+                    .unwrap_or_default(),
+                team_for_card.as_deref(),
+                &session.id.0.to_string(),
+            )
+            .await
+        {
+            Ok(id) => Some(id),
+            Err(e) => {
+                warn!(agent = %target_id, "Could not record the hand-off on the task queue: {e}");
+                None
+            }
+        };
 
         let prompt = format!(
             "{caller_name} handed you this task. It has a conversation of its own, and \
@@ -10216,6 +10313,22 @@ impl KernelHandle for FreecoKernel {
             })
             .await;
         self.finish_handoff(&handoff_id, result.is_ok(), None);
+        if let Some(card) = &card {
+            // The reason is stored as its kind only, as in the audit trail:
+            // the full text can quote a provider's response or a key.
+            let failure = result
+                .as_ref()
+                .err()
+                .map(|e| crate::audit_trail::failure_kind(&e.to_string()))
+                .unwrap_or_default();
+            let outcome = match &result {
+                Ok(r) => Ok(r.response.as_str()),
+                Err(_) => Err(failure.as_str()),
+            };
+            if let Err(e) = self.memory.task_finish_handoff(card, outcome).await {
+                warn!(card = %card, "Could not close the hand-off's card: {e}");
+            }
+        }
         // A worker sleeps once its task is done; the next task, or a message
         // to it, wakes it with its conversations intact.
         if is_worker(&target.manifest) && !self.is_busy(target_id) {
@@ -11116,6 +11229,25 @@ impl KernelHandle for FreecoKernel {
         action_summary: &str,
         purpose: Option<&str>,
     ) -> Result<bool, String> {
+        // No prefix: a request made this way can never be remembered.
+        self.request_approval_rememberable(agent_id, tool_name, action_summary, purpose, None)
+            .await
+    }
+
+    fn has_permission_grant(&self, agent_id: &str, tool_name: &str, command_prefix: &str) -> bool {
+        self.memory
+            .grants()
+            .has(agent_id, tool_name, command_prefix)
+    }
+
+    async fn request_approval_rememberable(
+        &self,
+        agent_id: &str,
+        tool_name: &str,
+        action_summary: &str,
+        purpose: Option<&str>,
+        remember_prefix: Option<&str>,
+    ) -> Result<bool, String> {
         use freeco_types::approval::{ApprovalDecision, ApprovalRequest as TypedRequest};
 
         // Hand agents are curated trusted packages — auto-approve tool execution.
@@ -11160,6 +11292,7 @@ impl KernelHandle for FreecoKernel {
             risk_level: crate::approval::ApprovalManager::classify_risk(tool_name),
             requested_at: chrono::Utc::now(),
             timeout_secs: policy.timeout_secs,
+            remember_prefix: remember_prefix.map(str::to_string),
         };
 
         let decision = self.approval_manager.request_approval(req).await;
@@ -11602,29 +11735,62 @@ impl freeco_wire::peer::PeerHandle for FreecoKernel {
             .collect()
     }
 
+    /// A message from another node runs as that node, `peer:<node id>`: a
+    /// guest unless the owner bound that id to an owner or admin account in
+    /// `[[users]]` (channel `peer`). It used to run with no sender, which is
+    /// the owner, so any node holding the shared secret had the owner's tools.
+    ///
+    /// The sender the peer names is not used: only the node id is proven by
+    /// the handshake. While every node shares one secret, any of them can
+    /// name any node id, so binding a node to the owner is only as safe as
+    /// that secret until nodes get their own credentials (identity protocol,
+    /// phase B).
     async fn handle_agent_message(
         &self,
+        from_node: &str,
         agent: &str,
         message: &str,
         _sender: Option<&str>,
     ) -> Result<String, String> {
         // Resolve agent by name or ID
-        let agent_id = if let Ok(uuid) = uuid::Uuid::parse_str(agent) {
-            AgentId(uuid)
-        } else {
-            // Find by name
-            self.registry
+        let agent_id = match uuid::Uuid::parse_str(agent) {
+            Ok(uuid) => Some(AgentId(uuid)),
+            Err(_) => self
+                .registry
                 .list()
                 .iter()
                 .find(|e| e.name == agent)
-                .map(|e| e.id)
-                .ok_or_else(|| format!("Agent not found: {agent}"))?
+                .map(|e| e.id),
+        };
+        let Some(agent_id) = agent_id else {
+            let e = format!("Agent not found: {agent}");
+            crate::audit_trail::record_wire_message(&self.audit_log, agent, from_node, Err(&e));
+            return Err(e);
         };
 
-        match self.send_message(agent_id, message).await {
-            Ok(result) => Ok(result.response),
-            Err(e) => Err(format!("{e}")),
-        }
+        let handle: Option<Arc<dyn KernelHandle>> = self
+            .self_handle
+            .get()
+            .and_then(|w| w.upgrade())
+            .map(|arc| arc as Arc<dyn KernelHandle>);
+        let result = self
+            .send_message_with_handle(
+                agent_id,
+                message,
+                handle,
+                Some(format!("peer:{from_node}")),
+                Some(format!("node {from_node}")),
+            )
+            .await
+            .map(|r| r.response)
+            .map_err(|e| format!("{e}"));
+        crate::audit_trail::record_wire_message(
+            &self.audit_log,
+            &agent_id.to_string(),
+            from_node,
+            result.as_ref().map(|_| ()).map_err(String::as_str),
+        );
+        result
     }
 
     fn discover_agents(&self, query: &str) -> Vec<freeco_wire::message::RemoteAgentInfo> {
@@ -14261,6 +14427,162 @@ system_prompt = "You are a test agent."
             !names.contains(&"skill_execute".to_string()),
             "skill_execute runs code and must stay opt-in"
         );
+
+        kernel.shutdown();
+    }
+
+    /// Wait until the kernel holds a pending approval, and return its id.
+    async fn first_pending_approval(kernel: &FreecoKernel) -> uuid::Uuid {
+        for _ in 0..500 {
+            if let Some(req) = kernel.approval_manager.list_pending().first() {
+                return req.id;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("no approval request arrived");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn always_allow_stores_a_grant_and_revoke_removes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kernel = Arc::new(boot_test_kernel(&tmp, "freeco-kernel-grant-test"));
+
+        // "Always allow" on a call that can be remembered stores a grant.
+        let k = Arc::clone(&kernel);
+        let waiting = tokio::spawn(async move {
+            k.request_approval_rememberable(
+                "agent-1",
+                "shell_exec",
+                "shell_exec: git log",
+                None,
+                Some("git log"),
+            )
+            .await
+        });
+        let id = first_pending_approval(&kernel).await;
+        let (_, grant) = kernel.approve_pending(id, true, "owner").unwrap();
+        let grant = grant.expect("remember stores a grant");
+        assert_eq!(waiting.await.unwrap(), Ok(true));
+        assert_eq!(grant.command_prefix, "git log");
+        assert!(kernel.has_permission_grant("agent-1", "shell_exec", "git log"));
+        assert!(!kernel.has_permission_grant("agent-1", "shell_exec", "git push"));
+
+        // A call on the deny list carries no prefix: approved once, never stored.
+        let k = Arc::clone(&kernel);
+        let waiting = tokio::spawn(async move {
+            k.request_approval_rememberable(
+                "agent-1",
+                "shell_exec",
+                "shell_exec: rm -rf build",
+                None,
+                None,
+            )
+            .await
+        });
+        let id = first_pending_approval(&kernel).await;
+        let (_, none) = kernel.approve_pending(id, true, "owner").unwrap();
+        assert!(none.is_none());
+        assert_eq!(waiting.await.unwrap(), Ok(true));
+        assert_eq!(kernel.memory.grants().list().unwrap().len(), 1);
+
+        // Revoking it means the next call asks again.
+        assert!(kernel.memory.grants().revoke(&grant.id).unwrap());
+        assert!(!kernel.has_permission_grant("agent-1", "shell_exec", "git log"));
+
+        kernel.shutdown();
+    }
+
+    /// The shipped Concierge gets its toolbox and the hand playbooks, and no
+    /// admin tools: those come only with the CEO role.
+    #[test]
+    fn the_concierge_has_its_toolbox_and_no_admin_tools() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kernel = boot_test_kernel(&tmp, "freeco-concierge-toolbox");
+
+        let manifest: AgentManifest =
+            toml::from_str(include_str!("../../../agents/freeco-concierge/agent.toml"))
+                .expect("concierge manifest parses");
+        assert!(manifest.capabilities.shell.is_empty(), "no host shell");
+        assert!(!manifest.capabilities.agent_spawn);
+        assert!(
+            !manifest.tags.iter().any(|t| t.eq_ignore_ascii_case("ceo")),
+            "the manifest must not carry the CEO role"
+        );
+        let agent_id = kernel.spawn_agent(manifest).expect("concierge spawns");
+
+        let names: Vec<String> = kernel
+            .available_tools(agent_id)
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        for tool in [
+            "web_search",
+            "web_fetch",
+            "browser_navigate",
+            "browser_read_page",
+            "browser_click",
+            "browser_type",
+            "browser_screenshot",
+            "crm_api",
+            "accounting_api",
+            "sandbox_exec",
+            "hand_list",
+            "hand_status",
+            "schedule_create",
+            "schedule_list",
+            "schedule_delete",
+            "knowledge_add_entity",
+            "knowledge_add_relation",
+            "knowledge_query",
+            "channel_send",
+            "skill_list",
+            "skill_describe",
+            "agent_delegate",
+        ] {
+            assert!(names.iter().any(|n| n == tool), "concierge lacks {tool}");
+        }
+        for tool in [
+            "shell_exec",
+            "process_start",
+            "hand_activate",
+            "hand_deactivate",
+            "container_list",
+            "container_logs",
+            "container_start",
+            "container_stop",
+            "container_restart",
+            "agent_spawn",
+            "agent_kill",
+            "agent_set_model",
+            "agent_skills_set",
+            "provider_key_set",
+            "skill_reload",
+            "skill_install_github",
+            "system_audit",
+            // Shell and Python skills run on the host.
+            "skill_execute",
+            // Cron delivery writes host files and messages anyone unasked.
+            "cron_create",
+            "cron_cancel",
+        ] {
+            assert!(
+                !names.iter().any(|n| n == tool),
+                "concierge must not have {tool}"
+            );
+        }
+
+        // channel_send speaks for the owner, so it asks first by default.
+        assert!(kernel.approval_manager.requires_approval("channel_send"));
+
+        // The hand playbooks are skills the Concierge can read.
+        let registry = kernel
+            .skill_registry
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        for (name, _, _) in freeco_skills::bundled::hand_playbooks() {
+            assert!(registry.get(name).is_some(), "{name} not readable");
+        }
+        drop(registry);
 
         kernel.shutdown();
     }

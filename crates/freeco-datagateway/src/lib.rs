@@ -290,7 +290,7 @@ impl DataGateway {
 const TOKEN_PREFIX: &str = "FRECO_REDACTED_";
 
 fn new_token() -> String {
-    use rand::Rng;
+    use rand::RngExt;
     let mut rng = rand::rng();
     let n: u128 = rng.random();
     format!("{TOKEN_PREFIX}{n:032x}")

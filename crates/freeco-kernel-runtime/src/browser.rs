@@ -178,7 +178,7 @@ impl CdpConnection {
                     let _ = write
                         .lock()
                         .await
-                        .send(WsMessage::Text(reply.to_string()))
+                        .send(WsMessage::Text(reply.to_string().into()))
                         .await;
                 });
             }
@@ -199,7 +199,7 @@ impl CdpConnection {
         self.write
             .lock()
             .await
-            .send(WsMessage::Text(msg.to_string()))
+            .send(WsMessage::Text(msg.to_string().into()))
             .await
             .map_err(|e| format!("CDP send failed: {e}"))?;
 
