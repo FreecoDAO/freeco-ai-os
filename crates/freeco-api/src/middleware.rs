@@ -988,7 +988,7 @@ mod tests {
         use base64::Engine;
         let s = auth_state_login("");
         let legacy = |user: &str| {
-            use hmac::{Hmac, Mac};
+            use hmac::{Hmac, KeyInit, Mac};
             let expiry = chrono::Utc::now().timestamp() + 3600;
             let payload = format!("{user}:{expiry}");
             let mut mac =

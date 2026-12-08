@@ -110,11 +110,10 @@ impl SignedManifest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand_core::OsRng;
 
     #[test]
     fn test_sign_and_verify() {
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut rand::rng());
         let manifest = r#"
 [agent]
 name = "hello-world"
@@ -133,7 +132,7 @@ network = false
 
     #[test]
     fn test_tampered_fails() {
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut rand::rng());
         let manifest = "[agent]\nname = \"secure-agent\"\n";
 
         let mut signed = SignedManifest::sign(manifest, &signing_key, "signer-1");
@@ -148,8 +147,8 @@ network = false
 
     #[test]
     fn test_wrong_key_fails() {
-        let signing_key = SigningKey::generate(&mut OsRng);
-        let wrong_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut rand::rng());
+        let wrong_key = SigningKey::generate(&mut rand::rng());
 
         let manifest = "[agent]\nname = \"test\"\n";
         let mut signed = SignedManifest::sign(manifest, &signing_key, "signer-a");
