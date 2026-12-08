@@ -2213,7 +2213,7 @@
                   </div>
                   <div class="freeco-approval-btns">
                     <button class="fa-once" @click="answerApproval(a.id || a.request_id, 'once')">Allow once</button>
-                    <button class="fa-always" @click="answerApproval(a.id || a.request_id, 'always')">Allow always</button>
+                    <button class="fa-always" x-show="a.rememberable !== false" @click="answerApproval(a.id || a.request_id, 'always')">Allow always</button>
                     <button class="fa-deny" @click="answerApproval(a.id || a.request_id, 'deny')">Deny</button>
                     <button class="fa-pause" @click="answerApproval(a.id || a.request_id, 'pause')">Pause</button>
                   </div>
@@ -5468,7 +5468,7 @@ args = ["-y", "@modelcontextprotocol/server-filesystem", "/path"]</pre>
     <template x-if="page === 'settings'">
       <div x-data="settingsPage">
         <div class="page-header"><h2>Settings</h2></div>
-        <div class="page-body" x-init="loadSettings(); if (window.__freecoSettingsTab) { tab = window.__freecoSettingsTab; window.__freecoSettingsTab = null; if (tab === 'services') loadServices(); if (tab === 'integrations') loadIntegrations(); if (tab === 'people') loadUsers(); }">
+        <div class="page-body" x-init="loadSettings(); if (window.__freecoSettingsTab) { tab = window.__freecoSettingsTab; window.__freecoSettingsTab = null; if (tab === 'services') loadServices(); if (tab === 'integrations') loadIntegrations(); if (tab === 'people') loadUsers(); if (tab === 'approvals') loadGrants(); }">
           <div x-show="loading" class="loading-state"><div class="spinner"></div><span>Loading settings...</span></div>
           <div x-show="!loading && loadError" class="error-state">
             <span class="error-icon">!</span>
@@ -5486,6 +5486,7 @@ args = ["-y", "@modelcontextprotocol/server-filesystem", "/path"]</pre>
             <div class="tabs-separator"></div>
             <div class="tab tab-secondary" role="tab" :class="{ active: tab === 'tools' }" @click="tab = 'tools'">Tools</div>
             <div class="tab tab-secondary" role="tab" :class="{ active: tab === 'security' }" @click="tab = 'security'; if (!securityData && !secLoading) loadSecurity()">Security</div>
+            <div class="tab tab-secondary" role="tab" :class="{ active: tab === 'approvals' }" @click="tab = 'approvals'; loadGrants()">Approvals</div>
             <div class="tab tab-secondary" role="tab" :class="{ active: tab === 'people' }" @click="tab = 'people'; loadUsers()">People</div>
             <div class="tab tab-secondary" role="tab" :class="{ active: tab === 'services' }" @click="tab = 'services'; loadServices()">Services</div>
             <div class="tab tab-secondary" role="tab" :class="{ active: tab === 'devices' }" @click="tab = 'devices'; loadDevices()">Devices</div>
@@ -5493,6 +5494,40 @@ args = ["-y", "@modelcontextprotocol/server-filesystem", "/path"]</pre>
             <div class="tab tab-secondary" role="tab" :class="{ active: tab === 'budget' }" @click="tab = 'budget'">Budget</div>
             <div class="tab tab-secondary" role="tab" :class="{ active: tab === 'info' }" @click="tab = 'info'">System</div>
             <div class="tab tab-secondary" role="tab" :class="{ active: tab === 'migration' }" @click="tab = 'migration'">Migration</div>
+          </div>
+
+          <!-- Approvals tab: remembered "Always allow" answers -->
+          <div x-show="tab === 'approvals'">
+            <div class="card mb-4">
+              <div class="card-header">Always allowed</div>
+              <p style="font-size:13px;color:var(--text-dim);margin:6px 0 14px">
+                Each row is an "Always allow" you chose. That agent can make that call again without asking.
+                For commands it covers only the start of the command shown, so <code>git log</code> does not allow <code>git push</code>.
+                Read-only commands such as <code>ls</code>, <code>cat</code> and <code>grep</code> do not ask. A recursive search still asks.
+                Deleting, raising privileges, the network, secrets and skill installs always ask and are never remembered.
+                Revoke a row and the next call asks again.
+              </p>
+              <div x-show="grantsLoadError" class="text-xs" style="color:var(--error);margin-bottom:10px" x-text="grantsLoadError"></div>
+              <table class="data-table" x-show="!grantsLoadError" style="width:100%">
+                <thead><tr><th>Agent</th><th>Tool</th><th>Command starts with</th><th>Since</th><th></th></tr></thead>
+                <tbody>
+                  <template x-for="g in grants" :key="g.id">
+                    <tr>
+                      <td x-text="g.agent_name || g.agent_id"></td>
+                      <td><code x-text="g.tool_name"></code></td>
+                      <td class="text-xs"><code x-show="g.command_prefix" x-text="g.command_prefix"></code><span x-show="!g.command_prefix" class="text-dim">any use of this tool</span></td>
+                      <td class="text-xs text-dim" x-text="formatGrantDate(g.created_at)"></td>
+                      <td style="text-align:right">
+                        <button class="btn btn-ghost btn-sm" @click="revokeGrant(g)" title="Ask again next time" style="color:var(--error)">Revoke</button>
+                      </td>
+                    </tr>
+                  </template>
+                  <tr x-show="!grants.length">
+                    <td colspan="5" class="text-xs text-dim" style="padding:10px 0">Nothing is always allowed yet. Choose "Always allow" on a request to add one.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
 
           <!-- People / Accounts tab -->
@@ -8389,7 +8424,7 @@ args = ["-y", "@modelcontextprotocol/server-filesystem", "/path"]</pre>
         </div>
         <div class="freeco-approval-btns">
           <button class="fa-once" @click="answerApproval(a.id || a.request_id, 'once')">Allow once</button>
-          <button class="fa-always" @click="answerApproval(a.id || a.request_id, 'always')">Allow always</button>
+          <button class="fa-always" x-show="a.rememberable !== false" @click="answerApproval(a.id || a.request_id, 'always')">Allow always</button>
           <button class="fa-deny" @click="answerApproval(a.id || a.request_id, 'deny')">Deny</button>
           <button class="fa-pause" @click="answerApproval(a.id || a.request_id, 'pause')">Pause</button>
         </div>
@@ -8494,14 +8529,33 @@ args = ["-y", "@modelcontextprotocol/server-filesystem", "/path"]</pre>
          The list was already being fetched into `models` and never rendered,
          so the only way to switch the assistant's model was to leave the chat
          and find it on another page. -->
-    <div class="freeco-model-row">
-      <select class="freeco-model-select" x-model="currentModel" @change="setModel($event.target.value)"
-              :title="'Model answering in this chat: ' + (currentModel || 'default')" aria-label="Model">
-        <template x-for="m in models" :key="m.id">
-          <option :value="m.id" x-text="m.label || m.id" :selected="m.id === currentModel"></option>
-        </template>
-      </select>
+    <!-- A searchable list: the plain dropdown held hundreds of bare names
+         and could not be searched. -->
+    <div class="freeco-model-row" style="position:relative">
+      <button type="button" class="freeco-model-select" style="text-align:left;cursor:pointer" @click="openModelPanel()"
+              :title="'Model answering in this chat: ' + (currentModel || 'default')" aria-label="Model"
+              aria-haspopup="listbox" :aria-expanded="modelPanel ? 'true' : 'false'">
+        <span x-text="currentModelLabel()"></span> ▾
+      </button>
       <span class="freeco-model-note" x-show="modelNote" x-cloak x-text="modelNote"></span>
+      <div x-show="modelPanel" x-cloak @click.outside="modelPanel = false"
+           style="position:absolute;bottom:100%;left:0;right:0;z-index:50;background:var(--surface);border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.25);max-height:320px;display:flex;flex-direction:column">
+        <input id="freeco-model-search" class="form-input" style="margin:6px;font-size:12px" x-model="modelQuery"
+               aria-label="Search models"
+               placeholder="Search models — name, provider, version…" @keydown.escape="modelPanel = false"
+               @keydown.enter.prevent="filteredModels()[0] && (chooseModel(filteredModels()[0]), modelPanel = false)">
+        <div style="overflow-y:auto;min-height:0;flex:1" role="listbox" aria-label="Models">
+          <template x-for="m in filteredModels()" :key="(m.provider || '') + m.id">
+            <div class="freeco-model-option" role="option" style="padding:5px 10px;font-size:12px;cursor:pointer"
+                 :aria-selected="m.id === currentModel ? 'true' : 'false'"
+                 :style="m.id === currentModel ? 'font-weight:bold;color:var(--accent)' : ''"
+                 @click="chooseModel(m); modelPanel = false" x-text="m.label || m.id"></div>
+          </template>
+          <div class="text-xs text-dim" style="padding:8px 10px" x-show="!filteredModels().length">
+            No model matches. Models whose provider has no key are not listed.
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- Resize handles: bottom-right corner and the left edge -->
