@@ -12,6 +12,7 @@ pub mod fallback;
 pub mod gemini;
 pub mod openai;
 pub mod qwen_code;
+pub mod token_cap;
 pub mod vertex;
 
 use crate::llm_driver::{DriverConfig, LlmDriver, LlmError};

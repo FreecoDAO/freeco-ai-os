@@ -126,6 +126,12 @@ pub fn build_system_prompt(ctx: &PromptContext) -> String {
         sections.push(operations);
     }
 
+    // Section 3.2 — When to split work into limited copies, for agents that
+    // can delegate. The playbook holds the details.
+    if ctx.granted_tools.iter().any(|t| t == "agent_delegate") {
+        sections.push(SPLIT_WORK_SECTION.to_string());
+    }
+
     // Section 4 — Memory Protocol (always present)
     let mem_section = build_memory_section(&ctx.recalled_memories);
     sections.push(mem_section);
@@ -426,6 +432,16 @@ without sharing what you found.
 - IMPORTANT: If your instructions or persona mention a shell command, script path, or code snippet, \
 execute it via the appropriate tool call (shell_exec, file_write, etc.). Never output commands as \
 code blocks — always call the tool instead.";
+
+/// When to split a task into limited copies of yourself, and where the
+/// playbook is. Kept short: it is in every request of every agent that can
+/// delegate.
+const SPLIT_WORK_SECTION: &str = "\
+## Splitting work
+For a task with several independent parts, broad research, or a long job, split it: call \
+agent_delegate once with up to 4 tasks, leave out `agent`, and give each a profile (explore = \
+read-only, research = web, worker = may write). Gather the results, check them, and answer once. \
+Do simple questions and single steps yourself. Playbook: the plan-split-delegate-gather skill.";
 
 /// How to run the installation with the management tools an agent holds.
 ///
@@ -852,7 +868,9 @@ pub fn tool_hint(name: &str) -> &'static str {
 
         // Agents
         "agent_send" => "send a message to another agent",
-        "agent_delegate" => "hand tasks to agents and run them at the same time",
+        "agent_delegate" => {
+            "split work into up to 4 limited copies of yourself or other agents and gather their answers"
+        }
         "agent_spawn" => "create a new agent",
         "agent_list" => "list running agents",
         "agent_kill" => "terminate an agent",
@@ -1514,5 +1532,16 @@ mod tests {
             }
             assert!(!tool_hint(name).is_empty(), "{name} has no hint");
         }
+    }
+
+    #[test]
+    fn the_split_rule_is_shown_only_to_agents_that_can_delegate() {
+        let mut ctx = basic_ctx();
+        ctx.granted_tools = vec!["file_read".to_string()];
+        assert!(!build_system_prompt(&ctx).contains("## Splitting work"));
+        ctx.granted_tools.push("agent_delegate".to_string());
+        let prompt = build_system_prompt(&ctx);
+        assert!(prompt.contains("## Splitting work"));
+        assert!(prompt.contains("plan-split-delegate-gather"));
     }
 }
