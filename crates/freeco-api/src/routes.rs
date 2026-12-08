@@ -1097,10 +1097,14 @@ pub async fn kill_agent(
     }
 
     match state.kernel.kill_agent(agent_id) {
-        Ok(()) => (
-            StatusCode::OK,
-            Json(serde_json::json!({"status": "killed", "agent_id": id})),
-        ),
+        Ok(()) => {
+            // Messages still waiting for its turn have no agent to go to.
+            freeco_kernel_runtime::mid_turn::clear_agent(agent_id);
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({"status": "killed", "agent_id": id})),
+            )
+        }
         Err(e) => {
             tracing::warn!("kill_agent failed for {id}: {e}");
             (
@@ -1292,7 +1296,9 @@ pub async fn post_pending_message(
         Some(note) => format!("{text}{note}"),
         None => text,
     };
-    let pending = freeco_kernel_runtime::mid_turn::push(agent_id, session_id, &text);
+    // Pictures go to the model with the text, here as for any message.
+    let images = resolve_attachments(&req.attachments);
+    let pending = freeco_kernel_runtime::mid_turn::push(agent_id, session_id, &text, images);
 
     // What the running turn does not take -- it ended first, or this agent
     // does not run through the agent loop -- goes in as the next turn once
@@ -1312,13 +1318,14 @@ pub async fn post_pending_message(
             return;
         }
         let handle: Arc<dyn KernelHandle> = kernel.clone() as Arc<dyn KernelHandle>;
+        let blocks = (!m.images.is_empty()).then_some(m.images);
         if let Err(e) = kernel
             .send_message_in_session_from(
                 agent_id,
                 session_id,
                 &m.text,
                 Some(handle),
-                None,
+                blocks,
                 None,
                 None,
             )

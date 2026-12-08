@@ -15,7 +15,7 @@
 
 use freeco_memory::session::Session;
 use freeco_types::agent::{AgentId, SessionId};
-use freeco_types::message::Message;
+use freeco_types::message::{ContentBlock, Message, MessageContent, Role};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -34,6 +34,10 @@ pub struct PendingMessage {
     pub text: String,
     /// When it was sent (RFC 3339).
     pub sent_at: String,
+    /// Pictures sent with it, given to the model with the text. Not listed:
+    /// they can be large, and the dashboard already shows them.
+    #[serde(skip)]
+    pub images: Vec<ContentBlock>,
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -46,13 +50,19 @@ fn store() -> std::sync::MutexGuard<'static, HashMap<SessionId, Vec<PendingMessa
 
 /// Keep a message for the running turn of `session_id`. Returns it, with the
 /// id that cancels it.
-pub fn push(agent_id: AgentId, session_id: SessionId, text: &str) -> PendingMessage {
+pub fn push(
+    agent_id: AgentId,
+    session_id: SessionId,
+    text: &str,
+    images: Vec<ContentBlock>,
+) -> PendingMessage {
     let msg = PendingMessage {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         agent_id,
         session_id,
         text: text.to_string(),
         sent_at: chrono::Utc::now().to_rfc3339(),
+        images,
     };
     store().entry(session_id).or_default().push(msg.clone());
     msg
@@ -96,20 +106,55 @@ pub fn clear_agent(agent_id: AgentId) -> usize {
 }
 
 /// Called by the agent loop between steps: every message waiting for this
-/// conversation goes into the turn as a user message, both into what the
-/// model reads next and into the saved conversation. Returns how many.
+/// conversation goes into the turn, both into what the model reads next and
+/// into the saved conversation. Returns how many.
 ///
 /// Only call it where the last message is the user's side (tool results, a
 /// continue prompt): a user message must not split an assistant tool call
-/// from its results.
+/// from its results. The text (and any pictures) is added to that last user
+/// message rather than sent as a second user message in a row, which some
+/// providers refuse.
 pub fn apply(session: &mut Session, messages: &mut Vec<Message>) -> usize {
     let waiting = drain(session.id);
-    for m in &waiting {
-        let msg = Message::user(m.text.clone());
-        session.messages.push(msg.clone());
-        messages.push(msg);
+    if waiting.is_empty() {
+        return 0;
     }
+    let mut blocks = Vec::new();
+    for m in &waiting {
+        blocks.push(ContentBlock::Text {
+            text: m.text.clone(),
+            provider_metadata: None,
+        });
+        blocks.extend(m.images.iter().cloned());
+    }
+    append_user_blocks(messages, &blocks);
+    append_user_blocks(&mut session.messages, &blocks);
     waiting.len()
+}
+
+/// Add blocks to the last message when it is the user's, else as a new user
+/// message.
+fn append_user_blocks(messages: &mut Vec<Message>, blocks: &[ContentBlock]) {
+    match messages.last_mut() {
+        Some(last) if last.role == Role::User => {
+            let mut content =
+                match std::mem::replace(&mut last.content, MessageContent::Text(String::new())) {
+                    MessageContent::Text(s) if s.is_empty() => Vec::new(),
+                    MessageContent::Text(s) => vec![ContentBlock::Text {
+                        text: s,
+                        provider_metadata: None,
+                    }],
+                    MessageContent::Blocks(b) => b,
+                };
+            content.extend(blocks.iter().cloned());
+            last.content = MessageContent::Blocks(content);
+        }
+        _ => messages.push(Message {
+            role: Role::User,
+            content: MessageContent::Blocks(blocks.to_vec()),
+            ..Default::default()
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -131,12 +176,19 @@ mod tests {
         let agent = AgentId::new();
         let mut s = session(agent);
         let mut llm = vec![Message::user("first")];
-        push(agent, s.id, "also check the second file");
+        push(agent, s.id, "also check the second file", Vec::new());
         assert_eq!(list(s.id).len(), 1);
 
         assert_eq!(apply(&mut s, &mut llm), 1);
-        assert_eq!(llm.len(), 2);
-        assert_eq!(llm[1].content.text_content(), "also check the second file");
+        assert_eq!(
+            llm.len(),
+            1,
+            "joined to the user's side, not a second user turn"
+        );
+        assert!(llm[0]
+            .content
+            .text_content()
+            .contains("also check the second file"));
         assert_eq!(s.messages.len(), 1, "it is saved with the conversation");
         // Taken once: nothing is left for a second step or a follow-up turn.
         assert!(list(s.id).is_empty());
@@ -147,7 +199,7 @@ mod tests {
     fn a_taken_or_cancelled_message_is_not_sent_again() {
         let agent = AgentId::new();
         let sid = SessionId::new();
-        let m = push(agent, sid, "hello");
+        let m = push(agent, sid, "hello", Vec::new());
         assert!(take(sid, m.id).is_some());
         assert!(take(sid, m.id).is_none());
     }
@@ -158,8 +210,8 @@ mod tests {
         let b = AgentId::new();
         let sa = SessionId::new();
         let sb = SessionId::new();
-        push(a, sa, "for a");
-        push(b, sb, "for b");
+        push(a, sa, "for a", Vec::new());
+        push(b, sb, "for b", Vec::new());
         assert_eq!(clear_agent(a), 1);
         assert!(list(sa).is_empty());
         assert_eq!(list(sb).len(), 1);

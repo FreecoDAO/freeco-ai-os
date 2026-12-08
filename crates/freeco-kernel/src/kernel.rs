@@ -5314,8 +5314,11 @@ impl FreecoKernel {
     /// (Resume) brings it back. Never deletes anything, so it is safe on the
     /// protected assistant too.
     pub fn pause_agent(&self, agent_id: AgentId) -> KernelResult<String> {
+        // Dropped before and after the stop: a message whose turn ends with
+        // the stop would otherwise be sent as the next turn and wake it.
+        let mut dropped = freeco_kernel_runtime::mid_turn::clear_agent(agent_id);
         let stopped = self.stop_agent_run(agent_id).unwrap_or(false);
-        let dropped = freeco_kernel_runtime::mid_turn::clear_agent(agent_id);
+        dropped += freeco_kernel_runtime::mid_turn::clear_agent(agent_id);
         let name = self.sleep_agent(agent_id)?;
         info!(agent = %name, id = %agent_id, run_stopped = stopped, dropped,
               "Agent paused");
@@ -12811,7 +12814,7 @@ images = ["ghcr.io/freecodao/*"]
         let kernel = boot_test_kernel(&tmp, "freeco-kernel-pause-test");
         let agent = register_test_agent(&kernel, "FreEco.ai Assistant");
         let session = kernel.registry.get(agent).unwrap().session_id;
-        freeco_kernel_runtime::mid_turn::push(agent, session, "waiting");
+        freeco_kernel_runtime::mid_turn::push(agent, session, "waiting", Vec::new());
 
         kernel.pause_agent(agent).expect("pause");
         let entry = kernel
