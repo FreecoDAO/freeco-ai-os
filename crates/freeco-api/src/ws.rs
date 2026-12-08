@@ -1113,7 +1113,11 @@ async fn handle_text_message(
                                     );
                                     match event {
                                         None => {
-                                            // Stream ended — flush remaining text
+                                            // Stream ended — send held reasoning,
+                                            // then flush remaining text
+                                            if let Some(frame) = progress.take_thinking() {
+                                                let _ = send_json(&sender_stream, &frame).await;
+                                            }
                                             let _ = flush_text_buffer(
                                                 &sender_stream,
                                                 &mut text_buffer,
