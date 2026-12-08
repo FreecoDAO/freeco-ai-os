@@ -635,8 +635,16 @@ pub async fn run_agent_loop(
     // Recall relevant memories — prefer vector similarity search when embedding driver is available
     let memories = if guest_run {
         Vec::new()
-    } else if let Some(emb) = embedding_driver {
-        match emb.embed_one(user_message).await {
+    } else if let Some(emb) =
+        embedding_driver.filter(|_| crate::embedding::worth_embedding(user_message))
+    {
+        match crate::embedding::embed_one_within(
+            emb,
+            user_message,
+            crate::embedding::RECALL_EMBED_BUDGET,
+        )
+        .await
+        {
             Ok(query_vec) => {
                 debug!("Using vector recall (dims={})", query_vec.len());
                 memory
@@ -1148,7 +1156,13 @@ pub async fn run_agent_loop(
                 if guest_run {
                     // Nothing kept: see `guest_run`.
                 } else if let Some(emb) = embedding_driver {
-                    match emb.embed_one(&interaction_text).await {
+                    match crate::embedding::embed_one_within(
+                        emb,
+                        &interaction_text,
+                        crate::embedding::RECALL_EMBED_BUDGET,
+                    )
+                    .await
+                    {
                         Ok(vec) => {
                             let _ = memory
                                 .remember_with_embedding_async(
@@ -2326,8 +2340,16 @@ pub async fn run_agent_loop_streaming(
     // Recall relevant memories — prefer vector similarity search when embedding driver is available
     let memories = if guest_run {
         Vec::new()
-    } else if let Some(emb) = embedding_driver {
-        match emb.embed_one(user_message).await {
+    } else if let Some(emb) =
+        embedding_driver.filter(|_| crate::embedding::worth_embedding(user_message))
+    {
+        match crate::embedding::embed_one_within(
+            emb,
+            user_message,
+            crate::embedding::RECALL_EMBED_BUDGET,
+        )
+        .await
+        {
             Ok(query_vec) => {
                 debug!("Using vector recall (streaming, dims={})", query_vec.len());
                 memory
@@ -2809,7 +2831,13 @@ pub async fn run_agent_loop_streaming(
                 if guest_run {
                     // Nothing kept: see `guest_run`.
                 } else if let Some(emb) = embedding_driver {
-                    match emb.embed_one(&interaction_text).await {
+                    match crate::embedding::embed_one_within(
+                        emb,
+                        &interaction_text,
+                        crate::embedding::RECALL_EMBED_BUDGET,
+                    )
+                    .await
+                    {
                         Ok(vec) => {
                             let _ = memory
                                 .remember_with_embedding_async(
