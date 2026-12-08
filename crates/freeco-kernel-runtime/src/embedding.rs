@@ -231,7 +231,7 @@ fn unix_now() -> u64 {
 /// credit is used up. An ordinary rate limit does not pause embeddings.
 fn breaker_trips(status: u16, body: &str) -> bool {
     match status {
-        401 | 402 | 403 => true,
+        401..=403 => true,
         429 => {
             let lower = body.to_ascii_lowercase();
             lower.contains("insufficient_quota")
