@@ -286,6 +286,13 @@ pub async fn dispatch(
         if only.is_some_and(|o| o != e.id) {
             continue;
         }
+        // Workers are copies of an agent, reached through it.
+        if e.manifest
+            .metadata
+            .contains_key(freeco_kernel::kernel::WORKER_OF_KEY)
+        {
+            continue;
+        }
         let about: String = e.manifest.description.chars().take(140).collect();
         agents.push(Agent {
             id: e.id.to_string(),
