@@ -17,8 +17,8 @@ async-trait = { workspace = true }
 ed25519-dalek = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
-rand_core = { workspace = true }
 bitflags = "2"
 
 [dev-dependencies]
+rand = { workspace = true }
 rmp-serde = { workspace = true }

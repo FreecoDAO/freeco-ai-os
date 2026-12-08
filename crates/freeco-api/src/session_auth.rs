@@ -8,7 +8,7 @@
 
 use freeco_types::auth::UserRole;
 use freeco_types::config::{KernelConfig, UserConfig};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 type HmacSha256 = Hmac<Sha256>;
