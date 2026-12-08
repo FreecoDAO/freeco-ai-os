@@ -33,7 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A delegated task that is cut off (its time limit, or the asking agent
   stopped) now closes its hand-off as failed and puts its worker copy back to
-  sleep; before, both stayed open until a restart.
+  sleep; before, both stayed open until a restart. Its card on the task
+  board is closed too: `failed` with `timeout`, or `stopped` when the asking
+  agent was paused or stopped.
 - A worker copy of the CEO no longer inherits the `ceo` tag and with it every
   management tool.
 ### Fixed
