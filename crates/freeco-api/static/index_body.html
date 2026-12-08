@@ -106,9 +106,12 @@
     <div class="sidebar-header">
       <div class="sidebar-header-text">
         <div class="sidebar-logo">
-          <img src="/logo.png" alt="Ask Freeco" width="34" height="34" class="sidebar-logo-mascot"
-               @click="window.dispatchEvent(new CustomEvent('freeco-open'))"
-               title="Ask Freeco — your Ethical Executive AI Assistant" style="cursor:pointer">
+          <!-- The logo goes home. It used to open the assistant popup, which
+               then appeared unasked whenever the logo was clicked to get back
+               to the start. The assistant keeps its own button, bottom right. -->
+          <img src="/logo.png" alt="FreEco.ai home" width="34" height="34" class="sidebar-logo-mascot"
+               @click="navigate('overview')"
+               title="Home" style="cursor:pointer">
           <div>
             <h1>FreEco.ai<svg class="swiss-mark" viewBox="0 0 32 32" role="img" aria-label="Swiss"><rect width="32" height="32" rx="5" style="fill:var(--swiss)"/><path d="M13 6h6v7h7v6h-7v7h-6v-7H6v-6h7z" fill="#FFFFFF"/></svg></h1>
             <div class="sidebar-tagline">Ethical Executive AI Assistant</div>
@@ -1766,7 +1769,7 @@
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2.5" style="animation:spin 1s linear infinite"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
                   Generating...
                 </span>
-                <span class="queue-badge" x-show="messageQueue.length > 0" x-text="'+' + messageQueue.length + ' queued'"></span>
+                <span class="queue-badge" x-show="queuedCount() > 0" x-text="'+' + queuedCount() + ' queued'"></span>
                 <!-- Which conversation this is. Switching between them moved to the
                      second sidebar, where every agent's chats are listed together. -->
                 <span x-show="sessionLabel" x-text="sessionLabel" class="chat-conv-label truncate" :title="sessionLabel"></span>
@@ -1793,6 +1796,7 @@
                     <button class="conv-menu-item" @click="archiveConversation()">🗄 Archive</button>
                     <button class="conv-menu-item" @click="openPanel('archive')">↺ Restore from archive…</button>
                     <button class="conv-menu-item" style="color:var(--danger)" @click="deleteConversation()">🗑 Delete</button>
+                    <button class="conv-menu-item" style="color:var(--danger)" @click="convMenuOpen = false; killAgent()" title="Shut the agent down and remove it with its conversations (asks first)">Delete this agent</button>
                     <button class="conv-menu-item" style="color:var(--danger)" @click="convMenuOpen = false; uninstallAgent()" title="Stop and remove agent files from workspace">Uninstall this agent</button>
                     <div class="conv-menu-sep"></div>
                     <div class="conv-menu-label">Output style</div>
@@ -1808,7 +1812,10 @@
                     <label class="conv-menu-item"><input type="checkbox" :checked="viewCompact" @change="setView('viewCompact', $event.target.checked)"> Compact</label>
                   </div>
                 </div>
-                <button class="btn btn-danger btn-sm" @click="killAgent()">Stop</button>
+                <!-- Stop sign: stops the run and pauses the agent, keeping
+                     everything. Deleting is in the menu, and asks first. -->
+                <button class="btn btn-danger btn-sm" x-show="currentAgent && currentAgent.state !== 'Suspended'" @click="pauseAgent()" title="Stop what it is doing and pause it. Nothing is deleted.">Pause</button>
+                <button class="btn btn-primary btn-sm" x-show="currentAgent && currentAgent.state === 'Suspended'" x-cloak @click="resumeAgent()" title="Let this agent work again">Resume</button>
               </div>
             </div>
 
@@ -2091,6 +2098,13 @@
                         </div>
                         <!-- Normal message content -->
                         <div class="message-bubble" :class="{ 'markdown-body': (msg.role === 'agent' || msg.role === 'system') && !msg.thinking && !msg.isHtml }" x-show="msg.text && msg.text.trim() && !msg.thinking" x-html="highlightSearch(msg.isHtml ? msg.text : ((msg.role === 'agent' || msg.role === 'system') && !msg.thinking ? renderMarkdown(msg.text) : escapeHtml(msg.text)))"></div>
+                        <!-- Sent while the agent was answering: kept on the
+                             server until the running turn reads it at its
+                             next step. Cancellable until then. -->
+                        <div class="text-xs text-dim" x-show="msg.queued" x-cloak style="margin-top:4px;display:flex;align-items:center;gap:8px;justify-content:flex-end">
+                          <span>Queued — the agent reads it at its next step</span>
+                          <button class="btn btn-ghost btn-sm" style="padding:0 8px;font-size:11px" @click="cancelMidTurn(msg)">Cancel</button>
+                        </div>
                         <!-- Inline images from uploads (shown above tool cards) -->
                         <template x-if="msg.images && msg.images.length">
                           <div style="display:flex;flex-wrap:wrap;gap:8px;margin:8px 0">
@@ -2346,7 +2360,7 @@
                     </div>
                   </div>
                   <span class="text-xs text-dim" x-text="tokenCount > 0 ? '~' + tokenCount + ' tokens' : (attachments.length ? attachments.length + ' file(s)' : '')"></span>
-                  <span class="queue-badge" x-show="messageQueue.length > 0" x-text="messageQueue.length + ' queued'"></span>
+                  <span class="queue-badge" x-show="queuedCount() > 0" x-text="queuedCount() + ' queued'"></span>
                 </div>
                 <div class="tip-bar" x-show="currentTip && !sending">
                   <span class="text-xs" x-text="currentTip"></span>
@@ -2363,7 +2377,9 @@
           <h2>Chat</h2>
           <div class="flex gap-2">
             <button class="btn btn-ghost btn-sm" x-show="agents.length" @click="openSpawnWizard()">+ New Agent</button>
-            <button class="btn btn-danger btn-sm" x-show="agents.length > 1" @click="killAllAgents()">Stop All</button>
+            <!-- Stop sign for every agent: pauses, never deletes. -->
+            <button class="btn btn-danger btn-sm" x-show="agents.some(function(a){ return a.state !== 'Suspended'; })" @click="pauseAllAgents()" title="Stop what every agent is doing and pause them. Nothing is deleted.">Stop All</button>
+            <button class="btn btn-primary btn-sm" x-show="agents.some(function(a){ return a.state === 'Suspended'; })" x-cloak @click="resumeAllAgents()">Resume All</button>
           </div>
         </div>
         <div class="page-body" style="overflow-y:auto;padding:24px">
@@ -2585,7 +2601,9 @@
                     <button class="btn btn-primary" @click="chatWithAgent(detailAgent); showDetailModal = false">Chat</button>
                     <button class="btn btn-ghost" @click="cloneAgent(detailAgent)">Clone</button>
                     <button class="btn btn-ghost" @click="clearHistory(detailAgent)">Clear History</button>
-                    <button class="btn btn-danger" @click="killAgent(detailAgent)">Stop</button>
+                    <button class="btn btn-ghost" x-show="detailAgent.state !== 'Suspended'" @click="pauseAgent(detailAgent)" title="Stop what it is doing and pause it. Nothing is deleted.">Pause</button>
+                    <button class="btn btn-primary" x-show="detailAgent.state === 'Suspended'" @click="resumeAgent(detailAgent)">Resume</button>
+                    <button class="btn btn-danger" @click="killAgent(detailAgent)" title="Remove this agent and its conversations (asks first)">Delete</button>
                     <button class="btn btn-danger" @click="uninstallAgent(detailAgent)" title="Stop and remove agent files from workspace">Uninstall</button>
                   </div>
                 </div>

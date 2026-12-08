@@ -283,6 +283,29 @@ pub async fn build_router(
             "/api/agents/{id}/stop",
             axum::routing::post(routes::stop_agent),
         )
+        // Stop sign: stop the run and pause the agent, keeping everything.
+        .route(
+            "/api/agents/{id}/pause",
+            axum::routing::post(routes::pause_agent),
+        )
+        .route(
+            "/api/agents/{id}/resume",
+            axum::routing::post(routes::resume_agent),
+        )
+        // Messages sent while the agent is still answering: they join the
+        // running turn at its next step, kept on the server until then.
+        .route(
+            "/api/agents/{id}/pending",
+            axum::routing::get(routes::list_pending_messages)
+                .post(routes::post_pending_message)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    routes::MAX_MESSAGE_BYTES + 1024 * 1024,
+                )),
+        )
+        .route(
+            "/api/agents/{id}/pending/{msg_id}",
+            axum::routing::delete(routes::cancel_pending_message),
+        )
         .route("/api/assistant", axum::routing::get(routes::get_assistant))
         .route(
             "/api/config/default-model",

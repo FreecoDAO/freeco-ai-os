@@ -751,6 +751,17 @@ pub async fn run_agent_loop(
     for iteration in 0..max_iterations {
         debug!(iteration, "Agent loop iteration");
 
+        // What the owner sent while this turn was running joins it here, at
+        // the next step, instead of waiting for the whole run (see mid_turn).
+        if iteration > 0
+            && messages.last().is_some_and(|m| m.role == Role::User)
+            && crate::mid_turn::apply(session, &mut messages) > 0
+        {
+            if let Err(e) = memory.save_session_async(session).await {
+                warn!("Failed to save a message sent mid-turn: {e}");
+            }
+        }
+
         // Context overflow recovery pipeline (replaces emergency_trim_messages)
         let recovery =
             recover_from_overflow(&mut messages, &system_prompt, available_tools, ctx_window);
@@ -2309,6 +2320,17 @@ pub async fn run_agent_loop_streaming(
 
     for iteration in 0..max_iterations {
         debug!(iteration, "Streaming agent loop iteration");
+
+        // What the owner sent while this turn was running joins it here, at
+        // the next step, instead of waiting for the whole run (see mid_turn).
+        if iteration > 0
+            && messages.last().is_some_and(|m| m.role == Role::User)
+            && crate::mid_turn::apply(session, &mut messages) > 0
+        {
+            if let Err(e) = memory.save_session_async(session).await {
+                warn!("Failed to save a message sent mid-turn: {e}");
+            }
+        }
 
         // Context overflow recovery pipeline (replaces emergency_trim_messages)
         let recovery =

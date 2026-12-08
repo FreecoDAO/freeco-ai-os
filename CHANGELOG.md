@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A message sent while the agent is still answering reaches the running turn
+  at its next step (after the current tool call or model reply), as in
+  Claude Code. It shows in the chat at once, is kept on the server
+  (`POST`/`GET /api/agents/{id}/pending`, `DELETE .../pending/{msg_id}`) so
+  switching screens or reloading no longer loses it, and is marked queued
+  with a Cancel until the turn reads it. What the turn never reads is sent as
+  the next turn.
+- Stop no longer deletes agents. Stop All, and the Stop buttons in the chat
+  and the agent panel, are now Pause: the running turn stops and the agent is
+  marked paused, keeping its conversations and memory, with Resume (and
+  Resume All) to bring it back (`POST /api/agents/{id}/pause`, `/resume`).
+  Deleting is a separate, confirmed Delete action.
+- The sidebar logo goes to the home page instead of opening the assistant
+  popup; the assistant keeps its own button.
+
+### Fixed
+
+- `DELETE /api/agents/{id}` refuses the protected assistant, as uninstall
+  already did; the old Stop All deleted it with every other agent.
+
 ## [0.10.0] - 2026-11-21
 
 ### Added
