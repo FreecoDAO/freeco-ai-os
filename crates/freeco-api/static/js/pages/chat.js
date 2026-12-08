@@ -338,6 +338,7 @@ function chatPage() {
     toggleVoiceOut: function () {
       this.voiceOut = !this.voiceOut;
       try { localStorage.setItem('freeco-voice-out', this.voiceOut ? 'on' : 'off'); } catch (e) { /* private mode */ }
+      if (!this.voiceOut && window.FreecoVoiceCfg) window.FreecoVoiceCfg.stopLocal();
       if (!this.voiceOut && window.speechSynthesis) {
         try { window.speechSynthesis.cancel(); } catch (e) { /* ignore */ }
       }
@@ -1035,8 +1036,9 @@ function chatPage() {
 
     // Read an answer aloud. Toggles, so a long reply can be stopped.
     speakMessage: function (m) {
-      if (!window.speechSynthesis) { FreecoToast.error('This browser cannot speak.'); return; }
-      if (window.speechSynthesis.speaking) { window.speechSynthesis.cancel(); return; }
+      var cfg = window.FreecoVoiceCfg;
+      if (cfg && cfg.isLocalSpeaking()) { cfg.stopLocal(); return; }
+      if (window.speechSynthesis && window.speechSynthesis.speaking) { window.speechSynthesis.cancel(); return; }
       this.speak(this.plainText(m));
     },
 
@@ -1191,11 +1193,25 @@ function chatPage() {
 
     // Read a reply aloud, as the floating widget does.
     speak: function (text) {
-      if (!window.speechSynthesis || !text) return;
+      if (!text) return;
       var cfg = window.FreecoVoiceCfg;
       // Markdown stripped first: read raw, "**" was spoken as "asterisk asterisk".
       var clean = cfg ? cfg.cleanForSpeech(text) : String(text);
       if (!clean) return;
+      // The local voices first; the browser's only when there is none.
+      if (cfg) {
+        if (window.speechSynthesis) { try { window.speechSynthesis.cancel(); } catch (e) { /* ignore */ } }
+        var self = this;
+        cfg.speakLocal(clean).then(function (ok) { if (!ok) self._speakBrowser(clean); });
+        return;
+      }
+      this._speakBrowser(clean);
+    },
+
+    // Read clean text with the browser's own voices.
+    _speakBrowser: function (clean) {
+      if (!window.speechSynthesis || !clean) return;
+      var cfg = window.FreecoVoiceCfg;
       try {
         window.speechSynthesis.cancel();
         // Same language as dictation: a reply read in the wrong language is

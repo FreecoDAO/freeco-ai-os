@@ -1556,11 +1556,27 @@ function freecoAssistant() {
     },
 
     speak: function(text) {
-      if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return;
       // One cleaner for both chats, so they read a reply the same way.
-      var clean = window.FreecoVoiceCfg ? window.FreecoVoiceCfg.cleanForSpeech(text)
-                                        : String(text || '').replace(/[*_`#>|]/g, '').trim();
+      var cfg = window.FreecoVoiceCfg;
+      var clean = cfg ? cfg.cleanForSpeech(text)
+                      : String(text || '').replace(/[*_`#>|]/g, '').trim();
       if (!clean) return;
+      // The local voices first; the browser's only when there is none.
+      if (cfg) {
+        if (window.speechSynthesis) { try { window.speechSynthesis.cancel(); } catch (e) { /* ignore */ } }
+        var me = this;
+        cfg.speakLocal(clean, {
+          onstart: function() { me.speaking = true; me.paused = false; },
+          onend: function() { me.speaking = false; me.paused = false; }
+        }).then(function(ok) { if (!ok) me._speakBrowser(clean); });
+        return;
+      }
+      this._speakBrowser(clean);
+    },
+
+    // Read clean text with the browser's own voices.
+    _speakBrowser: function(clean) {
+      if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return;
       try { window.speechSynthesis.cancel(); } catch (e) { /* ignore */ }
       if (!this._voice) this._voice = this._pickVoice();
       var self = this;
@@ -1589,8 +1605,10 @@ function freecoAssistant() {
     },
 
     stopSpeaking: function() {
+      if (window.FreecoVoiceCfg) window.FreecoVoiceCfg.stopLocal();
       try { window.speechSynthesis.cancel(); } catch (e) { /* ignore */ }
       this.speaking = false;
+      this.paused = false;
     },
 
     toggleVoiceOut: function() {
@@ -1601,9 +1619,11 @@ function freecoAssistant() {
 
     // Pause / resume the current spoken reply (go/pause/stop controls).
     pauseSpeaking: function() {
+      if (window.FreecoVoiceCfg && window.FreecoVoiceCfg.pauseLocal()) { this.paused = true; return; }
       try { window.speechSynthesis.pause(); this.paused = true; } catch (e) { /* ignore */ }
     },
     resumeSpeaking: function() {
+      if (window.FreecoVoiceCfg && window.FreecoVoiceCfg.resumeLocal()) { this.paused = false; return; }
       try { window.speechSynthesis.resume(); this.paused = false; } catch (e) { /* ignore */ }
     },
 
