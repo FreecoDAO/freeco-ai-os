@@ -84,7 +84,10 @@ pub fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
         migrate_v16(conn)?;
     }
 
-    // 17 is taken by the hand-off columns on task_queue (open PR #52).
+    if current_version < 17 {
+        migrate_v17(conn)?;
+    }
+
     if current_version < 18 {
         migrate_v18(conn)?;
     }
@@ -971,6 +974,36 @@ fn migrate_v16(conn: &Connection) -> Result<(), rusqlite::Error> {
     Ok(())
 }
 
+/// Version 17: hand-offs on the task queue.
+///
+/// - `task_queue.session_id`: the conversation a handed-off task runs in
+///   (`agent_delegate`). Empty for tasks posted with `task_post`.
+/// - `task_queue.last_error`: why a hand-off failed or was interrupted.
+///
+/// Every step is guarded, so re-running it is harmless.
+fn migrate_v17(conn: &Connection) -> Result<(), rusqlite::Error> {
+    for (column, ddl) in [
+        (
+            "session_id",
+            "ALTER TABLE task_queue ADD COLUMN session_id TEXT DEFAULT ''",
+        ),
+        (
+            "last_error",
+            "ALTER TABLE task_queue ADD COLUMN last_error TEXT DEFAULT ''",
+        ),
+    ] {
+        if !column_exists(conn, "task_queue", column) {
+            conn.execute(ddl, [])?;
+        }
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO migrations (version, applied_at, description) \
+         VALUES (17, datetime('now'), 'Hand-offs on the task queue: session_id, last_error')",
+        [],
+    )?;
+    Ok(())
+}
+
 /// Version 18: permission grants.
 ///
 /// One row per "Always allow" the owner clicked: this agent may use this
@@ -1055,6 +1088,18 @@ mod tests {
         assert!(column_exists(&conn, "teams", "company_id"));
         assert!(column_exists(&conn, "task_queue", "updated_at"));
         assert!(column_exists(&conn, "team_people", "role"));
+    }
+
+    /// v17 links hand-offs to their conversation, on an install already at
+    /// v16 too.
+    #[test]
+    fn v17_adds_handoff_columns_to_the_task_queue() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        conn.pragma_update(None, "user_version", 16).unwrap();
+        run_migrations(&conn).unwrap();
+        assert!(column_exists(&conn, "task_queue", "session_id"));
+        assert!(column_exists(&conn, "task_queue", "last_error"));
     }
 
     /// v18 adds the grant table, and an install that was already at v16

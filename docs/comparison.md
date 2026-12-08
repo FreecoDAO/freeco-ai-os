@@ -20,14 +20,14 @@ the back office (CRM, accounting, voice) wired in rather than bolted on.
 | **Self-hosted, your machine** | ✅ single binary | ❌ vendor cloud | ❌ | ❌ | ✅ editor only | ✅ |
 | **Open source** | ✅ | ❌ | ❌ | ❌ | ⚠️ mixed | ✅ |
 | **Works offline** | ✅ local models | ❌ | ❌ | ❌ | ⚠️ | ⚠️ |
-| **Multi-agent org chart** | ✅ CEO → specialists | ❌ | ⚠️ opaque | ❌ | ❌ | ⚠️ you build it |
+| **Multi-agent org chart** | ⚠️ one Concierge today; temporary clones coming | ❌ | ⚠️ opaque | ❌ | ❌ | ⚠️ you build it |
 | **Spend caps per agent** | ✅ budget engine | ❌ | ❌ | ❌ | ❌ | ❌ |
-| **Approval gates** | ✅ allow once/always/deny | ⚠️ per-tool | ⚠️ | ❌ | ❌ | ⚠️ |
+| **Approval gates** | ✅ allow once / deny; "always" coming | ⚠️ per-tool | ✅ permission modes | ❌ | ❌ | ⚠️ |
 | **Isolated Linux sandbox** | ✅ no network, caps dropped | ⚠️ vendor-side | ✅ | ❌ | ❌ | ⚠️ |
-| **CRM built in** | ✅ Twenty | ❌ | ❌ | ❌ | ❌ | ❌ |
-| **Accounting built in** | ✅ Akaunting | ❌ | ❌ | ❌ | ❌ | ❌ |
+| **CRM built in** | ⚠️ Twenty, through the CRM hand; Concierge access coming | ❌ | ❌ | ❌ | ❌ | ❌ |
+| **Accounting built in** | ⚠️ Akaunting, read only, through the accounting hand; Concierge access coming | ❌ | ❌ | ❌ | ❌ | ❌ |
 | **Real-time voice** | ✅ dograh, MCP-native | ⚠️ chat voice | ❌ | ❌ | ❌ | ❌ |
-| **MCP support** | ✅ client + gateway | ✅ client | ❌ | ⚠️ | ✅ client | ⚠️ |
+| **MCP support** | ✅ client + gateway | ✅ client | ✅ custom MCP | ⚠️ | ✅ client | ⚠️ |
 | **Roles: kids / family / business** | ✅ RBAC | ❌ | ❌ | ❌ | ❌ | ❌ |
 | **Your data stays yours** | ✅ local DB | ❌ | ❌ | ❌ | ✅ | ✅ |
 | **Install** | one binary | web signup | web signup | subscription | editor + setup | build it yourself |
