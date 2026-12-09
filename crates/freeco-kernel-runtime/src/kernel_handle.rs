@@ -29,6 +29,36 @@ pub struct DelegatedTask {
     /// it and the lead agent can follow up in it with `agent_send`.
     pub session_id: String,
     pub reply: String,
+    /// How many tools a limited copy was given; `None` for a named agent.
+    pub tools_granted: Option<usize>,
+    /// Tokens a limited copy spent; `None` for a named agent.
+    pub tokens_used: Option<u64>,
+}
+
+/// Background a delegated task starts with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum TaskContext {
+    /// Only the task text.
+    #[default]
+    None,
+    /// A short summary of the asking conversation, built by the kernel.
+    Auto,
+    /// Background the asking agent wrote.
+    Given(String),
+}
+
+/// How one task handed out with `agent_delegate` is run.
+#[derive(Debug, Clone, Default)]
+pub struct DelegateOptions {
+    /// Run as a limited copy of the caller with this profile. Only for a
+    /// task with no named agent.
+    pub profile: Option<crate::tool_policy::SubtaskProfile>,
+    /// Background prepended to the task.
+    pub context: TaskContext,
+    /// Tokens a limited copy may spend.
+    pub max_tokens: Option<u64>,
+    /// How long the task may run; it then stops and reports so.
+    pub timeout: Option<std::time::Duration>,
 }
 
 /// Handle to kernel operations, passed into the agent loop so agents
@@ -80,6 +110,27 @@ pub trait KernelHandle: Send + Sync {
     ) -> Result<DelegatedTask, String> {
         let _ = (caller_id, agent, title, task);
         Err("Delegation is not available".to_string())
+    }
+
+    /// [`delegate_task`](Self::delegate_task) with options: a limited copy
+    /// of the caller (`opts.profile`), background, a token cap and a time
+    /// limit.
+    ///
+    /// A kernel that cannot run limited copies refuses them rather than
+    /// running a full-strength copy in their place.
+    async fn delegate_task_with(
+        &self,
+        caller_id: Option<&str>,
+        agent: Option<&str>,
+        title: &str,
+        task: &str,
+        opts: DelegateOptions,
+    ) -> Result<DelegatedTask, String> {
+        if opts.profile.is_some() || opts.max_tokens.is_some() || opts.context != TaskContext::None
+        {
+            return Err("Limited copies are not available here".to_string());
+        }
+        self.delegate_task(caller_id, agent, title, task).await
     }
 
     /// List all running agents.
