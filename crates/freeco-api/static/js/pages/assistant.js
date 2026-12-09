@@ -970,6 +970,14 @@ function freecoAssistant() {
         this._scroll();
         return;
       }
+      if (t === 'phase' && ev.phase === 'fallback') {
+        // A backup model took over: say so, so its answer is not read as
+        // coming from the model the agent was set to use.
+        this.messages.push({ id: ++mId, role: 'system', ts: Date.now(),
+          html: 'Backup model: ' + this._escape(ev.detail || 'another model answered') });
+        this._scroll();
+        return;
+      }
       if (t === 'phase') {
         if (ev.phase && ev.phase !== 'done') this._step(ev.phase + (ev.detail ? ': ' + ev.detail : ''), 'phase');
         return;

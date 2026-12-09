@@ -75,6 +75,60 @@ fn chain_error(last_error: Option<LlmError>, trail: Vec<String>) -> LlmError {
     }
 }
 
+/// Why a link failed, as a kind only. Shown to the user in the backup-model
+/// notice, so it never carries the provider's own text, which can echo
+/// request details or key fragments.
+fn failure_kind(e: &LlmError) -> &'static str {
+    match e {
+        LlmError::Http(_) => "could not be reached",
+        LlmError::Api { status, .. } if *status == 401 || *status == 403 => "refused access",
+        LlmError::Api { status, .. } if *status == 402 => "is out of credit",
+        LlmError::Api { status, .. } if *status == 404 => "was not found",
+        LlmError::Api { status, .. } if *status >= 500 => "had a server error",
+        LlmError::Api { .. } => "returned an error",
+        LlmError::RateLimited { .. } => "hit a rate limit",
+        LlmError::Overloaded { .. } => "was overloaded",
+        LlmError::Parse(_) => "sent a reply that could not be read",
+        LlmError::MissingApiKey(_) => "has no API key",
+        LlmError::AuthenticationFailed(_) => "is not signed in",
+        LlmError::ModelNotFound(_) => "was not found",
+    }
+}
+
+/// Stream from a backup link, putting `notice` ahead of its first event.
+///
+/// The switch to a backup was silent: with the primary signed out, every
+/// reply came from the backup while the chat still read as the primary, and
+/// the drop in quality looked like the primary being inconsistent. The notice
+/// goes out only once the backup produces something (or succeeds with nothing
+/// streamed), so a backup that fails too does not claim it answered.
+async fn stream_with_notice(
+    driver: &dyn LlmDriver,
+    req: CompletionRequest,
+    tx: &tokio::sync::mpsc::Sender<StreamEvent>,
+    notice: StreamEvent,
+) -> Result<CompletionResponse, LlmError> {
+    let (inner_tx, mut inner_rx) = tokio::sync::mpsc::channel::<StreamEvent>(64);
+    let outer = tx.clone();
+    let pending = notice.clone();
+    let forward = async move {
+        let mut announced = false;
+        while let Some(event) = inner_rx.recv().await {
+            if !announced {
+                announced = true;
+                let _ = outer.send(pending.clone()).await;
+            }
+            let _ = outer.send(event).await;
+        }
+        announced
+    };
+    let (result, announced) = tokio::join!(driver.stream(req, inner_tx), forward);
+    if result.is_ok() && !announced {
+        let _ = tx.send(notice).await;
+    }
+    result
+}
+
 #[async_trait]
 impl LlmDriver for FallbackDriver {
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse, LlmError> {
@@ -144,7 +198,20 @@ impl LlmDriver for FallbackDriver {
             } else {
                 model_name.clone()
             };
-            match driver.stream(req, tx.clone()).await {
+            let result = match &last_error {
+                Some(prev) if i > 0 => {
+                    let notice = StreamEvent::PhaseChange {
+                        phase: "fallback".to_string(),
+                        detail: Some(format!(
+                            "{attempted} answered instead \u{2014} the previous model {}",
+                            failure_kind(prev)
+                        )),
+                    };
+                    stream_with_notice(&**driver, req, &tx, notice).await
+                }
+                _ => driver.stream(req, tx.clone()).await,
+            };
+            match result {
                 Ok(response) => return Ok(response),
                 Err(e @ LlmError::RateLimited { .. }) | Err(e @ LlmError::Overloaded { .. }) => {
                     warn!(
@@ -459,5 +526,86 @@ mod tests {
             ),
             "got {err:?}"
         );
+    }
+
+    /// A backup that answers must say so, ahead of its own output, and the
+    /// reason must be a kind of failure, never the provider's raw text.
+    #[tokio::test]
+    async fn stream_fallback_announces_the_backup_model() {
+        struct SignedOut;
+        #[async_trait]
+        impl LlmDriver for SignedOut {
+            async fn complete(
+                &self,
+                _r: CompletionRequest,
+            ) -> Result<CompletionResponse, LlmError> {
+                Err(LlmError::AuthenticationFailed(
+                    "raw provider text sk-should-not-leak".to_string(),
+                ))
+            }
+        }
+        let driver = FallbackDriver::with_models(vec![
+            (
+                Arc::new(SignedOut) as Arc<dyn LlmDriver>,
+                "primary".to_string(),
+            ),
+            (
+                Arc::new(OkDriver) as Arc<dyn LlmDriver>,
+                "backup".to_string(),
+            ),
+        ]);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        let result = driver.stream(test_request(), tx).await;
+        assert!(result.is_ok());
+
+        let mut events = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            events.push(ev);
+        }
+        match events.first() {
+            Some(StreamEvent::PhaseChange { phase, detail }) => {
+                assert_eq!(phase, "fallback");
+                let detail = detail.as_deref().unwrap_or_default();
+                assert!(detail.starts_with("backup answered instead"), "{detail}");
+                assert!(detail.contains("is not signed in"), "{detail}");
+                assert!(!detail.contains("sk-should-not-leak"), "{detail}");
+            }
+            other => panic!("expected the fallback notice first, got {other:?}"),
+        }
+        assert!(
+            matches!(events.get(1), Some(StreamEvent::TextDelta { .. })),
+            "the backup's own output follows the notice: {events:?}"
+        );
+    }
+
+    /// No notice when the primary answers, or when the backup fails too.
+    #[tokio::test]
+    async fn stream_without_fallback_sends_no_notice() {
+        fn is_notice(ev: &StreamEvent) -> bool {
+            matches!(ev, StreamEvent::PhaseChange { phase, .. } if phase == "fallback")
+        }
+
+        let driver = FallbackDriver::new(vec![
+            Arc::new(OkDriver) as Arc<dyn LlmDriver>,
+            Arc::new(FailDriver) as Arc<dyn LlmDriver>,
+        ]);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        assert!(driver.stream(test_request(), tx).await.is_ok());
+        while let Ok(ev) = rx.try_recv() {
+            assert!(!is_notice(&ev), "primary answered, nothing to announce");
+        }
+
+        let driver = FallbackDriver::new(vec![
+            Arc::new(FailDriver) as Arc<dyn LlmDriver>,
+            Arc::new(FailDriver) as Arc<dyn LlmDriver>,
+        ]);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        assert!(driver.stream(test_request(), tx).await.is_err());
+        while let Ok(ev) = rx.try_recv() {
+            assert!(
+                !is_notice(&ev),
+                "a backup that failed must not claim it answered"
+            );
+        }
     }
 }
