@@ -327,6 +327,8 @@ pub async fn build_router(
                 axum::extract::DefaultBodyLimit::max(routes::MAX_UPLOAD_SIZE + 1024 * 1024),
             ),
         )
+        // Read a reply aloud with a local voice; 404 means use the browser's.
+        .route("/api/speak", axum::routing::post(routes::speak))
         .route(
             "/api/agents/{id}/model",
             axum::routing::put(routes::set_model),
