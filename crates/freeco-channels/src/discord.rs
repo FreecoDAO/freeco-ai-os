@@ -448,7 +448,9 @@ impl ChannelAdapter for DiscordAdapter {
                                     let send_res = hb_sink
                                         .lock()
                                         .await
-                                        .send(tokio_tungstenite::tungstenite::Message::Text(text))
+                                        .send(tokio_tungstenite::tungstenite::Message::Text(
+                                            text.into(),
+                                        ))
                                         .await;
                                     if let Err(e) = send_res {
                                         warn!("Discord: failed to send heartbeat: {e}");
@@ -494,7 +496,7 @@ impl ChannelAdapter for DiscordAdapter {
                                 .lock()
                                 .await
                                 .send(tokio_tungstenite::tungstenite::Message::Text(
-                                    serde_json::to_string(&gateway_msg).unwrap(),
+                                    serde_json::to_string(&gateway_msg).unwrap().into(),
                                 ))
                                 .await
                             {
@@ -611,7 +613,7 @@ impl ChannelAdapter for DiscordAdapter {
                                 .lock()
                                 .await
                                 .send(tokio_tungstenite::tungstenite::Message::Text(
-                                    serde_json::to_string(&hb).unwrap(),
+                                    serde_json::to_string(&hb).unwrap().into(),
                                 ))
                                 .await;
                             // The server-requested heartbeat counts as a fresh

@@ -298,6 +298,39 @@ pub struct ResourceQuota {
     pub max_cost_per_day_usd: f64,
     /// Maximum cost in USD per month (0.0 = unlimited).
     pub max_cost_per_month_usd: f64,
+    /// Most input tokens one turn may use, added up over all its model
+    /// calls (0 = no limit). At the limit the agent stops and asks.
+    #[serde(default = "default_max_turn_input_tokens")]
+    pub max_turn_input_tokens: u64,
+    /// Most minutes one turn may run (0 = no limit). At the limit the agent
+    /// stops and asks.
+    #[serde(default = "default_max_turn_minutes")]
+    pub max_turn_minutes: u64,
+    /// Failed attempts in a row on one step before the agent stops and asks
+    /// the owner instead of retrying (0 = never stop).
+    #[serde(default = "default_max_step_failures")]
+    pub max_step_failures: u32,
+    /// Seconds to wait for an approval before the turn is parked with a
+    /// "waiting for your approval" message (0 = wait the full approval
+    /// timeout).
+    #[serde(default = "default_approval_park_secs")]
+    pub approval_park_secs: u64,
+}
+
+fn default_max_turn_input_tokens() -> u64 {
+    200_000
+}
+
+fn default_max_turn_minutes() -> u64 {
+    15
+}
+
+fn default_max_step_failures() -> u32 {
+    3
+}
+
+fn default_approval_park_secs() -> u64 {
+    300
 }
 
 impl Default for ResourceQuota {
@@ -311,6 +344,10 @@ impl Default for ResourceQuota {
             max_cost_per_hour_usd: 0.0, // unlimited by default
             max_cost_per_day_usd: 0.0,  // unlimited
             max_cost_per_month_usd: 0.0, // unlimited
+            max_turn_input_tokens: default_max_turn_input_tokens(),
+            max_turn_minutes: default_max_turn_minutes(),
+            max_step_failures: default_max_step_failures(),
+            approval_park_secs: default_approval_park_secs(),
         }
     }
 }
@@ -768,6 +805,27 @@ mod tests {
         let quota = ResourceQuota::default();
         assert_eq!(quota.max_memory_bytes, 256 * 1024 * 1024);
         assert_eq!(quota.max_cpu_time_ms, 30_000);
+        assert_eq!(quota.max_turn_input_tokens, 200_000);
+        assert_eq!(quota.max_turn_minutes, 15);
+        assert_eq!(quota.max_step_failures, 3);
+        assert_eq!(quota.approval_park_secs, 300);
+    }
+
+    /// An agent.toml written before the turn limits existed still loads,
+    /// and gets the default limits.
+    #[test]
+    fn old_resources_tables_get_the_turn_limits() {
+        let quota: ResourceQuota = toml::from_str("max_tool_calls_per_minute = 10").unwrap();
+        assert_eq!(quota.max_tool_calls_per_minute, 10);
+        assert_eq!(quota.max_turn_input_tokens, 200_000);
+        assert_eq!(quota.max_turn_minutes, 15);
+        assert_eq!(quota.max_step_failures, 3);
+        assert_eq!(quota.approval_park_secs, 300);
+
+        let off: ResourceQuota =
+            toml::from_str("max_turn_input_tokens = 0\nmax_turn_minutes = 0").unwrap();
+        assert_eq!(off.max_turn_input_tokens, 0);
+        assert_eq!(off.max_turn_minutes, 0);
     }
 
     #[test]

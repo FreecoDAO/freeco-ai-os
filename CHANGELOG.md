@@ -28,6 +28,157 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `DELETE /api/agents/{id}` refuses the protected assistant, as uninstall
   already did; the old Stop All deleted it with every other agent.
+### Added
+
+- `agent_delegate` forks limited copies of the caller. Leave `agent` out and
+  give each task a `profile`: `explore` (read files and memory, change
+  nothing), `research` (explore plus the web) or `worker` (the caller's tools
+  minus admin, host shell, Hands, containers and schedules). A copy without a
+  profile is a worker. A copy's tools are always a subset of the caller's,
+  checked with the same capability subset check used for spawning a child
+  agent, and enforced both in the tool list the model sees and when a call
+  runs. A copy of a copy cannot fork again (depth 2).
+- Each delegated task has its own time limit (`timeout_secs`, default 300 s,
+  sized so all rounds fit the call's own limit) and each copy its own token
+  cap (`max_tokens`, default 60000, at most 150000). A task that runs out
+  reports an error naming its conversation; the other results are kept. At
+  most 4 tasks run at once and results come back in the order given.
+- `context: "auto"` gives delegated tasks a short brief of the asking
+  conversation (last six messages, cut short), marked as data.
+- Bundled skill `plan-split-delegate-gather`: when to split work, how to
+  write task briefs and pick profiles, and how to merge the answers with
+  their sources. Agents that can delegate get a short "Splitting work" rule
+  in their prompt pointing to it.
+
+### Fixed
+
+- A delegated task that is cut off (its time limit, or the asking agent
+  stopped) now closes its hand-off as failed and puts its worker copy back to
+  sleep; before, both stayed open until a restart. Its card on the task
+  board is closed too: `failed` with `timeout`, or `stopped` when the asking
+  agent was paused or stopped.
+- A worker copy of the CEO no longer inherits the `ceo` tag and with it every
+  management tool.
+### Changed
+
+- Replies from Claude Code agents stream as they are written. The driver asks
+  the CLI for partial messages, so text reaches the chat token by token
+  instead of in one piece at the end, and the whole message the CLI repeats
+  afterwards is not shown twice. A tool call is announced as soon as its
+  name is written, so "Using ..." shows while the call is still being typed.
+- The chat shows a progress line while the agent works: "Working on it..."
+  when nothing has arrived after 1.5 s, "This one takes a moment..." after
+  8 s, "Thinking..." while the model reasons, and a plain line for the tool
+  that runs ("Searching the web...", "Asking the CRM...", "Asking another
+  agent..."). Reasoning is sent in batches at most every 0.5 s; with
+  `/think stream` it fills the reasoning panel. The texts are fixed: no
+  extra model call.
+- Memory embeddings no longer hold up a reply. An embedding request gives up
+  after 2 s, recall and remember fall back to text after 1.5 s, and greetings
+  ("hi", "ok thanks") skip the vector search. When the embedding provider
+  refuses the key (401, 402, 403, or a 429 that says the quota or credit is
+  used up), embeddings pause for 10 minutes with one warning instead of
+  failing on every turn.
+
+### Fixed
+
+- Token usage for Claude Code agents counts the cached part of the prompt.
+  It was recorded as 2 input tokens per turn, so cost tracking and context
+  pressure read a 60k-token prompt as empty.
+- A tool that starts while text is streaming no longer replaces that text in
+  the chat bubble, and a tool call shown from streamed text gets no second
+  card.
+### Added
+
+- Each turn has a budget: 200,000 input tokens and 15 minutes by default
+  (`max_turn_input_tokens`, `max_turn_minutes` in `[resources]`; 0 turns a
+  limit off). At 80 % the agent is told to wrap up. At the limit the turn
+  ends with what it had so far and a question whether to go on.
+- After 3 failed attempts in a row on one step (`max_step_failures`) the
+  agent stops, lists what it tried and the errors, and asks the owner. A
+  shell command counts per program.
+
+### Changed
+
+- An approval that is not answered within 5 minutes (`approval_park_secs`)
+  parks the turn with a "waiting for your approval" message. The request
+  stays open. Approve or deny it, then send a message: the next ask for the
+  same action uses that answer, or waits on the same request instead of
+  opening a second one. Before, the turn could hang for up to 4 hours.
+  Parked requests do not count toward the 5-pending limit and expire at
+  their own timeout.
+  A late answer only applies to the exact same input: an approval summary
+  for a long input now carries a hash of the full input.
+- The loop guard's outcome check is now used: the same call giving the same
+  result is flagged, and after 3 times the next identical call is blocked.
+  Repeated status polls wait 5 to 60 seconds before running again.
+- "Allow always" now works. The approve route reads `remember` and stores a
+  permission grant for that agent, tool and command prefix (`git log`, not
+  all of `git`). The next matching call runs without asking. Grants live in
+  a new `permission_grants` table (schema v18; v17 is kept free for PR #52).
+- Read-only shell commands (`ls`, `cat`, `head`, `grep`, `rg`, `find`
+  without `-exec`/`-delete`, and a few more) run without asking. `awk`,
+  `sed`, `xargs` and `env` are not on the list. Git still asks once, because
+  a repository's config can make it run programs. A recursive `grep`, an
+  `rg` that reads hidden or ignored files, and a program named with a path
+  (`./ls`) still ask.
+- A deny list that always asks and is never remembered: interpreters,
+  privilege changes, deleting, the network, paths that hold secrets,
+  commands with shell metacharacters, and `skill_install_github`. The chat
+  cards hide "Allow always" for these.
+- Calls that cannot be undone are never remembered either: `channel_send`,
+  `email_send`, `file_delete`, `git_push`, `agent_kill`. Each one is still
+  approved one at a time, so the owner sees every message before it goes.
+- Settings > Approvals lists every grant with a Revoke button
+  (`GET /api/permissions/grants`, `DELETE /api/permissions/grants/{id}`).
+  Storing and revoking a grant is written to the audit log.
+
+### Removed
+
+- `[approval] auto_approve_autonomous`. Nothing ever read it. An old config
+  that sets it still loads; the key is ignored.
+- The Concierge has a real toolbox: web search, the browser tools, the CRM
+  (`crm_api`), the books (`accounting_api`, read-only), `sandbox_exec`,
+  `hand_list` and `hand_status`, schedules (`schedule_*`), the knowledge
+  graph, `channel_send` and `agent_delegate`. It still has no host shell
+  and no admin tools: no `hand_activate`, no `container_*`, no
+  `agent_spawn`, no provider keys, no skill installs. It has no
+  `skill_execute`, because shell and Python skills run on the host. It has
+  no `cron_create`, because cron delivery can write any host file and
+  message anyone without the `channel_send` approval.
+- The CRM, accounting, OmniRoute and browser hand playbooks are bundled
+  skills (`hand-crm`, `hand-accounting`, `hand-omniroute`, `hand-browser`).
+  Every agent can read them with `skill_describe`, not only the hand's own
+  agent. They are the same files the hands use.
+
+### Changed
+
+- `channel_send` asks the owner before each message by default. It is now in
+  the default `[approval] require_approval` list next to `shell_exec` and
+  `browser_run_js`. A config with its own list keeps that list.
+### Fixed
+
+- The chat Browser tab shows the screenshot. It read the wrong key; the
+  daemon sends `image_base64`.
+- The tool list in the prompt names only real tools. `browser_evaluate`,
+  `browser_select`, `shell_background` and other names that do not exist
+  are gone; the real ones (`browser_run_js`, `cron_cancel`,
+  `media_transcribe` and others) have hints.
+- The prompt tells agents to diagnose with their own tools and skills first
+  (`hand_status`, `container_logs`, `crm_api`, `skill_describe`,
+  `sandbox_exec`), and to use the host shell only when none covers it.
+- After a denied approval the agent no longer suggests `auto_approve = true`
+  or `--yolo`. It explains what it wanted and never suggests turning
+  approvals off.
+- New prompt rule: never ask for a password, key, login code or card number
+  in chat, never type a password, never solve a captcha. The owner does
+  those steps and the agent continues after.
+- Browser hand: it needs a Chromium-based browser, not Python or Playwright.
+  The tool list has all 10 browser tools. The login steps in its playbook
+  and system prompt hand the login to the owner instead of typing a
+  password.
+- `docs/comparison.md`: approval gates, the org chart, CRM, accounting and
+  the Manus column now match what ships today.
 
 ## [0.10.0] - 2026-11-21
 
@@ -47,6 +198,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entry whose key is `${GRAPHIFY_KEY}` from the vault. TEST-PLAN.md lists
   every control on the page with the role allow/deny cases.
 
+- Every `agent_delegate` hand-off is a card on the task queue: in progress
+  while it runs, assigned to the agent doing it, linked to its conversation,
+  then completed with the reply or failed with the kind of error. Hand-offs
+  still running when the daemon stopped are marked `interrupted` when it
+  starts again. Before, a hand-off left no row, so it was on no board and a
+  restart lost every trace of it.
+- OFP `send_to_peer` gives up instead of waiting forever: 10 s to connect,
+  10 s for the handshake, 10 min for the remote agent's reply
+  (`send_to_peer_within` sets its own).
 - Agents can be put to sleep. `agent_sleep` stops an agent's background loop
   and scheduled work, so it uses no tokens, until a message or
   `agent_activate` wakes it; the flag survives a restart. Any agent allowed
@@ -109,6 +269,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   patterns are replaced with `[REDACTED:<name|kind>]` in assistant text and
   tool results, and `file_write` / `apply_patch` refuse content containing
   one, telling the agent to read it from env or the vault at runtime.
+- A message from another node over OFP ran as the owner, with every tool the
+  agent had: the node's claimed sender was dropped and no sender means the
+  owner. It now runs as `peer:<node id>`, a guest unless that id is bound to
+  an owner or admin in `[[users]]`, and each one is written to the audit
+  trail as `WireConnect` with the node's id.
 
 ### Added
 

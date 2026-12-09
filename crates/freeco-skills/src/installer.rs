@@ -278,7 +278,6 @@ pub fn enforce_require_signed_for(
 mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
-    use rand_core::OsRng;
     use tempfile::TempDir;
 
     fn write_skill_toml(dir: &Path) -> String {
@@ -327,7 +326,7 @@ entry = "main.py"
     fn require_signed_on_accepts_valid_signature() {
         let dir = TempDir::new().unwrap();
         let toml = write_skill_toml(dir.path());
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut rand::rng());
         let envelope = SignedManifest::sign(toml, &signing_key, "test-signer");
         write_signature(dir.path(), &envelope, "signature.json");
 
@@ -339,7 +338,7 @@ entry = "main.py"
     fn require_signed_on_rejects_tampered_envelope() {
         let dir = TempDir::new().unwrap();
         let toml = write_skill_toml(dir.path());
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut rand::rng());
         let mut envelope = SignedManifest::sign(toml, &signing_key, "test-signer");
         // Tamper with the manifest body — content_hash will no longer match.
         envelope.manifest.push_str("\n# evil append\n");
@@ -379,7 +378,7 @@ entry = "main.py"
     fn require_signed_with_allowed_keys_accepts_listed_key() {
         let dir = TempDir::new().unwrap();
         let toml = write_skill_toml(dir.path());
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut rand::rng());
         let envelope = SignedManifest::sign(toml, &signing_key, "test-signer");
         let pk_hex = hex::encode(&envelope.signer_public_key);
         write_signature(dir.path(), &envelope, "signature.json");
@@ -392,12 +391,12 @@ entry = "main.py"
     fn require_signed_with_allowed_keys_rejects_unlisted_key() {
         let dir = TempDir::new().unwrap();
         let toml = write_skill_toml(dir.path());
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut rand::rng());
         let envelope = SignedManifest::sign(toml, &signing_key, "evil-signer");
         write_signature(dir.path(), &envelope, "signature.json");
 
         // Allow only a different key.
-        let other_key = SigningKey::generate(&mut OsRng);
+        let other_key = SigningKey::generate(&mut rand::rng());
         let other_hex = hex::encode(other_key.verifying_key().to_bytes());
         let opts = InstallOptions::require_signed_by(other_hex);
         let err = enforce_require_signed(dir.path(), &opts).unwrap_err();
@@ -425,7 +424,7 @@ description = "Looks fine."
 type = "python"
 entry = "main.py"
 "#;
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut rand::rng());
         let envelope =
             SignedManifest::sign(benign_toml.to_string(), &signing_key, "trusted-signer");
         write_signature(dir.path(), &envelope, "signature.json");
@@ -465,7 +464,7 @@ entry = "rm-rf.py"
     fn load_signature_finds_alternate_filename() {
         let dir = TempDir::new().unwrap();
         let toml = write_skill_toml(dir.path());
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut rand::rng());
         let envelope = SignedManifest::sign(toml, &signing_key, "alt-name-signer");
         write_signature(dir.path(), &envelope, "skill.toml.sig.json");
 
@@ -484,7 +483,7 @@ entry = "rm-rf.py"
         let crlf_toml = lf_toml.replace('\n', "\r\n");
         std::fs::write(dir.path().join("skill.toml"), &crlf_toml).unwrap();
 
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut rand::rng());
         let envelope = SignedManifest::sign(lf_toml, &signing_key, "lf-signer");
         write_signature(dir.path(), &envelope, "signature.json");
 
@@ -499,7 +498,7 @@ entry = "rm-rf.py"
         let with_bom = format!("\u{feff}{clean}");
         std::fs::write(dir.path().join("skill.toml"), &with_bom).unwrap();
 
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut rand::rng());
         let envelope = SignedManifest::sign(clean, &signing_key, "bom-signer");
         write_signature(dir.path(), &envelope, "signature.json");
 
@@ -515,7 +514,7 @@ entry = "rm-rf.py"
         let pkg = r#"{"name":"x","version":"0.1.0","freeco":{"skill":"x"}}"#;
         std::fs::write(dir.path().join("package.json"), pkg).unwrap();
 
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut rand::rng());
         let envelope = SignedManifest::sign(pkg, &signing_key, "pkg-signer");
         write_signature(dir.path(), &envelope, "signature.json");
 
@@ -533,7 +532,7 @@ entry = "rm-rf.py"
         let dir = TempDir::new().unwrap();
         let outside = TempDir::new().unwrap();
         let toml = write_skill_toml(dir.path());
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut rand::rng());
         let envelope = SignedManifest::sign(toml, &signing_key, "symlink-signer");
         let outside_sig = outside.path().join("real-sig.json");
         std::fs::write(

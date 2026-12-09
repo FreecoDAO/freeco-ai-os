@@ -248,7 +248,9 @@ const SUBAGENT_DENY_ALWAYS: &[&str] = &[
 /// both when its tool list is built and when a call executes. Such an agent
 /// takes orders from another model, not from the user, so it may not change
 /// what every agent is told and can run. `SUBAGENT_DENY_ALWAYS` names more
-/// tools, but only `filter_tools_by_depth` applies it, and nothing calls that.
+/// tools; `filter_tools_by_depth` applies it to every limited copy an agent
+/// forks with `agent_delegate` (see [`subtask_tools`]), not yet to agents
+/// asked with `agent_send`.
 pub const SUBAGENT_DENY_ENFORCED: &[&str] = &["skill_install_github"];
 
 /// Tools denied to leaf subagents (depth >= max_depth - 1). Prevents deep spawn chains.
@@ -280,6 +282,186 @@ pub fn filter_tools_by_depth(tools: &[String], depth: u32, max_depth: u32) -> Ve
         })
         .cloned()
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Subtasks: limited copies of an agent
+// ---------------------------------------------------------------------------
+
+/// How deep limited copies may go: a copy (depth 1) may fork once more, a
+/// copy of a copy (depth 2) may not.
+pub const MAX_SUBTASK_DEPTH: u32 = 2;
+
+/// What a limited copy of an agent, forked with `agent_delegate`, may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubtaskProfile {
+    /// Read local files, memory and the organisation; change nothing.
+    Explore,
+    /// Explore plus the web: search, fetch and read pages.
+    Research,
+    /// Everything the parent holds, minus [`SUBTASK_DENY`].
+    Worker,
+}
+
+impl SubtaskProfile {
+    /// The profile named `name` (`explore`, `research` or `worker`).
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "explore" => Some(Self::Explore),
+            "research" => Some(Self::Research),
+            "worker" => Some(Self::Worker),
+            _ => None,
+        }
+    }
+
+    /// The profile's name, as the tool takes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Explore => "explore",
+            Self::Research => "research",
+            Self::Worker => "worker",
+        }
+    }
+
+    /// The tools this profile may hold, or `None` for every tool the parent
+    /// holds (the worker).
+    fn allowed(self) -> Option<&'static [&'static str]> {
+        match self {
+            Self::Explore => Some(SUBTASK_EXPLORE_TOOLS),
+            Self::Research => Some(SUBTASK_RESEARCH_TOOLS),
+            Self::Worker => None,
+        }
+    }
+}
+
+/// The read-only toolbox of an explore copy.
+const SUBTASK_EXPLORE_TOOLS: &[&str] = &[
+    "file_read",
+    "file_list",
+    "memory_recall",
+    "knowledge_query",
+    "skill_list",
+    "skill_describe",
+    "system_info",
+    "system_time",
+    "agent_list",
+    "agent_describe",
+    "agent_find",
+    "task_list",
+];
+
+/// The toolbox of a research copy: explore plus reading the web.
+const SUBTASK_RESEARCH_TOOLS: &[&str] = &[
+    "file_read",
+    "file_list",
+    "memory_recall",
+    "knowledge_query",
+    "skill_list",
+    "skill_describe",
+    "system_info",
+    "system_time",
+    "agent_list",
+    "agent_describe",
+    "agent_find",
+    "task_list",
+    "web_search",
+    "web_fetch",
+    "browser_navigate",
+    "browser_read_page",
+    "browser_screenshot",
+    "browser_scroll",
+    "browser_back",
+    "browser_wait",
+    "browser_close",
+];
+
+/// Tools no limited copy gets, whatever its profile and whatever its parent
+/// holds: running the installation, the host shell, containers and Hands,
+/// schedules, and changing agents, keys, skills or the organisation. A copy
+/// takes its orders from another model, so these stay with the agent the
+/// owner talks to. Posting to the task queue and publishing events are left
+/// out too: whoever picks those up runs outside the copy's limits.
+pub const SUBTASK_DENY: &[&str] = &[
+    "shell_exec",
+    "agent_spawn",
+    "agent_kill",
+    "agent_activate",
+    "agent_sleep",
+    "agent_set_model",
+    "agent_skills_set",
+    "provider_key_set",
+    "skill_install_github",
+    "skill_github_preview",
+    "skill_reload",
+    "channel_send",
+    "a2a_send",
+    "company_create",
+    "team_create",
+    "team_add_member",
+    "project_create",
+    "session_fork",
+    "session_rename",
+    "system_audit",
+    "task_post",
+    "event_publish",
+];
+
+/// Name prefixes no limited copy gets: host processes, containers, Hands
+/// and anything scheduled.
+const SUBTASK_DENY_PREFIXES: &[&str] = &["process_", "container_", "hand_", "cron_", "schedule_"];
+
+/// Whether no limited copy may hold `tool`.
+pub fn subtask_denied(tool: &str) -> bool {
+    SUBTASK_DENY.contains(&tool) || SUBTASK_DENY_PREFIXES.iter().any(|p| tool.starts_with(p))
+}
+
+/// The tools a limited copy with `profile` gets, at inter-agent depth `depth`
+/// (the copy's own depth, 1 for a copy of a top-level agent).
+///
+/// Always a subset of `parent_tools`: the parent's list is filtered, never
+/// added to. From it go every tool outside the profile, every tool in
+/// [`SUBTASK_DENY`], what [`filter_tools_by_depth`] removes at that depth,
+/// and the delegation tools unless a worker copy may still fork
+/// (`depth < MAX_SUBTASK_DEPTH`).
+pub fn subtask_tools(profile: SubtaskProfile, parent_tools: &[String], depth: u32) -> Vec<String> {
+    let may_fork = profile == SubtaskProfile::Worker && depth < MAX_SUBTASK_DEPTH;
+    let mut out: Vec<String> = Vec::new();
+    for name in parent_tools {
+        let name = freeco_types::tool_compat::normalize_tool_name(name);
+        if let Some(allowed) = profile.allowed() {
+            if !allowed.contains(&name) {
+                continue;
+            }
+        }
+        if subtask_denied(name) {
+            continue;
+        }
+        if !may_fork && (name == "agent_delegate" || name == "agent_send") {
+            continue;
+        }
+        if !out.iter().any(|t| t == name) {
+            out.push(name.to_string());
+        }
+    }
+    filter_tools_by_depth(&out, depth.max(1), MAX_SUBTASK_DEPTH)
+}
+
+/// Refuse a copy's toolbox unless every tool in it is one the parent holds,
+/// using the same capability check that guards spawning a child agent from
+/// a manifest.
+pub fn check_subtask_subset(parent_tools: &[String], child_tools: &[String]) -> Result<(), String> {
+    use freeco_types::capability::{validate_capability_inheritance, Capability};
+    let as_caps = |tools: &[String]| -> Vec<Capability> {
+        tools
+            .iter()
+            .map(|t| {
+                Capability::ToolInvoke(
+                    freeco_types::tool_compat::normalize_tool_name(t).to_string(),
+                )
+            })
+            .collect()
+    };
+    validate_capability_inheritance(&as_caps(parent_tools), &as_caps(child_tools))
 }
 
 // ---------------------------------------------------------------------------
@@ -573,5 +755,146 @@ mod tests {
             .collect();
         let filtered = filter_tools_by_depth(&tools, 3, 5);
         assert_eq!(filtered.len(), 2);
+    }
+
+    // --- Subtask profiles ---
+
+    fn every_builtin_tool() -> Vec<String> {
+        crate::tool_runner::builtin_tool_definitions()
+            .into_iter()
+            .map(|t| t.name)
+            .collect()
+    }
+
+    const PROFILES: [SubtaskProfile; 3] = [
+        SubtaskProfile::Explore,
+        SubtaskProfile::Research,
+        SubtaskProfile::Worker,
+    ];
+
+    #[test]
+    fn a_copy_never_gains_a_tool_its_parent_lacks() {
+        let parents: Vec<Vec<String>> = vec![
+            every_builtin_tool(),
+            vec!["file_read".into(), "web_fetch".into(), "agent_send".into()],
+            vec!["mcp_github_create".into(), "file_write".into()],
+            vec![],
+        ];
+        for parent in &parents {
+            for profile in PROFILES {
+                for depth in 0..=3 {
+                    let child = subtask_tools(profile, parent, depth);
+                    for tool in &child {
+                        assert!(
+                            parent.iter().any(|p| p == tool),
+                            "{profile:?} copy at depth {depth} gained {tool}"
+                        );
+                    }
+                    check_subtask_subset(parent, &child)
+                        .expect("the capability check agrees it is a subset");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_capability_check_refuses_a_tool_the_parent_lacks() {
+        let parent: Vec<String> = vec!["file_read".into()];
+        let child: Vec<String> = vec!["file_read".into(), "shell_exec".into()];
+        assert!(check_subtask_subset(&parent, &child).is_err());
+    }
+
+    #[test]
+    fn no_copy_holds_admin_shell_hand_or_container_tools() {
+        let all = every_builtin_tool();
+        for profile in PROFILES {
+            for depth in 1..=2 {
+                let child = subtask_tools(profile, &all, depth);
+                for tool in &child {
+                    assert!(!subtask_denied(tool), "{profile:?} holds {tool}");
+                    assert!(!SUBAGENT_DENY_ALWAYS.contains(&tool.as_str()), "{tool}");
+                    for prefix in ["hand_", "container_", "process_", "cron_", "schedule_"] {
+                        assert!(!tool.starts_with(prefix), "{profile:?} holds {tool}");
+                    }
+                }
+                assert!(!child.iter().any(|t| t == "shell_exec"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_worker_copy_of_the_ceo_gets_none_of_the_ceo_management_tools_that_change_things() {
+        let mut ceo = every_builtin_tool();
+        ceo.extend(CEO_MANAGEMENT_TOOLS.iter().map(|t| t.to_string()));
+        let child = subtask_tools(SubtaskProfile::Worker, &ceo, 1);
+        for tool in [
+            "agent_spawn",
+            "agent_set_model",
+            "agent_skills_set",
+            "provider_key_set",
+            "skill_reload",
+            "container_stop",
+            "container_restart",
+            "hand_activate",
+            "system_audit",
+            "task_post",
+            "event_publish",
+        ] {
+            assert!(!child.iter().any(|t| t == tool), "worker copy holds {tool}");
+        }
+    }
+
+    #[test]
+    fn explore_is_read_only_and_research_adds_only_the_web() {
+        let all = every_builtin_tool();
+        let explore = subtask_tools(SubtaskProfile::Explore, &all, 1);
+        for tool in ["file_write", "apply_patch", "memory_store", "web_fetch"] {
+            assert!(!explore.iter().any(|t| t == tool), "explore holds {tool}");
+        }
+        assert!(explore.iter().any(|t| t == "file_read"));
+        let research = subtask_tools(SubtaskProfile::Research, &all, 1);
+        assert!(research.iter().any(|t| t == "web_fetch"));
+        assert!(!research.iter().any(|t| t == "file_write"));
+        for tool in &explore {
+            assert!(research.contains(tool), "research lacks {tool}");
+        }
+    }
+
+    #[test]
+    fn only_a_worker_above_the_depth_cap_may_fork_again() {
+        let all = every_builtin_tool();
+        let can_fork = |tools: &[String]| {
+            tools
+                .iter()
+                .any(|t| t == "agent_delegate" || t == "agent_send")
+        };
+        assert!(can_fork(&subtask_tools(SubtaskProfile::Worker, &all, 1)));
+        assert!(!can_fork(&subtask_tools(
+            SubtaskProfile::Worker,
+            &all,
+            MAX_SUBTASK_DEPTH
+        )));
+        assert!(!can_fork(&subtask_tools(SubtaskProfile::Explore, &all, 1)));
+        assert!(!can_fork(&subtask_tools(SubtaskProfile::Research, &all, 1)));
+    }
+
+    #[test]
+    fn profiles_parse_by_name() {
+        assert_eq!(
+            SubtaskProfile::parse("Explore"),
+            Some(SubtaskProfile::Explore)
+        );
+        assert_eq!(
+            SubtaskProfile::parse(" research "),
+            Some(SubtaskProfile::Research)
+        );
+        assert_eq!(
+            SubtaskProfile::parse("worker"),
+            Some(SubtaskProfile::Worker)
+        );
+        assert_eq!(SubtaskProfile::parse("admin"), None);
+        for p in PROFILES {
+            assert_eq!(SubtaskProfile::parse(p.as_str()), Some(p));
+        }
     }
 }

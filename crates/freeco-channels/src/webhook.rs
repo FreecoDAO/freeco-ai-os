@@ -86,7 +86,7 @@ impl WebhookAdapter {
     ///
     /// Returns the hex-encoded digest prefixed with "sha256=".
     fn compute_signature(secret: &str, data: &[u8]) -> String {
-        use hmac::{Hmac, Mac};
+        use hmac::{Hmac, KeyInit, Mac};
         use sha2::Sha256;
 
         let mut mac =
