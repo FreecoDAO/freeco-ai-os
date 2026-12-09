@@ -705,16 +705,41 @@ function agentsPage() {
       this.showDetailModal = true;
     },
 
+    // Stop sign: stop what the agent is doing and pause it. The agent, its
+    // conversations and its memory stay; Resume brings it back.
+    async pauseAgent(agent) {
+      try {
+        await FreecoAPI.post('/api/agents/' + agent.id + '/pause', {});
+        agent.state = 'Suspended';
+        FreecoToast.success('Agent "' + agent.name + '" paused');
+        await Alpine.store('app').refreshAgents();
+      } catch(e) {
+        FreecoToast.error('Failed to pause agent: ' + e.message);
+      }
+    },
+
+    async resumeAgent(agent) {
+      try {
+        await FreecoAPI.post('/api/agents/' + agent.id + '/resume', {});
+        agent.state = 'Running';
+        FreecoToast.success('Agent "' + agent.name + '" resumed');
+        await Alpine.store('app').refreshAgents();
+      } catch(e) {
+        FreecoToast.error('Failed to resume agent: ' + e.message);
+      }
+    },
+
+    // Delete for good: its own confirmed action, separate from Pause.
     killAgent(agent) {
       var self = this;
-      FreecoToast.confirm('Stop Agent', 'Stop agent "' + agent.name + '"? The agent will be shut down.', async function() {
+      FreecoToast.confirm('Delete Agent', 'Delete agent "' + agent.name + '"? It is shut down and removed with its conversations. To stop it without losing anything, use Pause instead.', async function() {
         try {
           await FreecoAPI.del('/api/agents/' + agent.id);
-          FreecoToast.success('Agent "' + agent.name + '" stopped');
+          FreecoToast.success('Agent "' + agent.name + '" deleted');
           self.showDetailModal = false;
           await Alpine.store('app').refreshAgents();
         } catch(e) {
-          FreecoToast.error('Failed to stop agent: ' + e.message);
+          FreecoToast.error('Failed to delete agent: ' + e.message);
         }
       });
     },
@@ -742,23 +767,41 @@ function agentsPage() {
       );
     },
 
-    killAllAgents() {
-      var list = this.filteredAgents;
+    // "Stop All" deleted every agent, the assistant included. It is a stop
+    // sign now: every running turn stops and every agent is paused, with its
+    // conversations and memory kept, until Resume All.
+    async pauseAllAgents() {
+      var list = this.filteredAgents.filter(function(a) { return a.state !== 'Suspended'; });
       if (!list.length) return;
-      FreecoToast.confirm('Stop All Agents', 'Stop ' + list.length + ' agent(s)? All agents will be shut down.', async function() {
-        var errors = [];
-        for (var i = 0; i < list.length; i++) {
-          try {
-            await FreecoAPI.del('/api/agents/' + list[i].id);
-          } catch(e) { errors.push(list[i].name + ': ' + e.message); }
-        }
-        await Alpine.store('app').refreshAgents();
-        if (errors.length) {
-          FreecoToast.error('Some agents failed to stop: ' + errors.join(', '));
-        } else {
-          FreecoToast.success(list.length + ' agent(s) stopped');
-        }
-      });
+      var errors = [];
+      for (var i = 0; i < list.length; i++) {
+        try {
+          await FreecoAPI.post('/api/agents/' + list[i].id + '/pause', {});
+        } catch(e) { errors.push(list[i].name + ': ' + e.message); }
+      }
+      await Alpine.store('app').refreshAgents();
+      if (errors.length) {
+        FreecoToast.error('Some agents could not be paused: ' + errors.join(', '));
+      } else {
+        FreecoToast.success(list.length + ' agent(s) paused. Nothing was deleted; Resume All brings them back.');
+      }
+    },
+
+    async resumeAllAgents() {
+      var list = this.filteredAgents.filter(function(a) { return a.state === 'Suspended'; });
+      if (!list.length) return;
+      var errors = [];
+      for (var i = 0; i < list.length; i++) {
+        try {
+          await FreecoAPI.post('/api/agents/' + list[i].id + '/resume', {});
+        } catch(e) { errors.push(list[i].name + ': ' + e.message); }
+      }
+      await Alpine.store('app').refreshAgents();
+      if (errors.length) {
+        FreecoToast.error('Some agents could not be resumed: ' + errors.join(', '));
+      } else {
+        FreecoToast.success(list.length + ' agent(s) resumed');
+      }
     },
 
     // ── Multi-step wizard navigation ──
