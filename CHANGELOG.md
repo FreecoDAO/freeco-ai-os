@@ -28,8 +28,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `DELETE /api/agents/{id}` refuses the protected assistant, as uninstall
   already did; the old Stop All deleted it with every other agent.
+- A fallback model added to an agent's `agent.toml` is picked up at boot. The
+  check that compares the file with the stored manifest skipped
+  `fallback_models`, so the agent kept nothing to fall back on.
+- Providers without an HTTP address, such as Claude Code run in a container
+  (`claude-code = "podman:freeco-claude"`), are no longer probed at boot or
+  by the providers page. The probe failed every time, logged them as offline,
+  showed them unreachable, and hid their models from the pickers while they
+  worked.
+
 ### Added
 
+- When a backup model answers because the chosen one failed, the chat and the
+  assistant popup show a line "Backup model: <model> answered instead — the
+  previous model <reason>". The reason is a kind of failure only (not signed
+  in, out of credit, could not be reached, …), never the provider's own text.
+  The unused `fallback_model` read in the chat page is removed.
+- The guidelines every agent gets describe supervising a team (task cards on
+  the team board, checking results, `agent_sleep` for idle agents, reporting
+  to the CEO) and how hires go through the CEO: check `hand_list` first, name
+  the supervisor, and spawn only once the owner agrees.
 - `agent_delegate` forks limited copies of the caller. Leave `agent` out and
   give each task a `profile`: `explore` (read files and memory, change
   nothing), `research` (explore plus the web) or `worker` (the caller's tools

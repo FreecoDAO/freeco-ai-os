@@ -899,6 +899,17 @@ CEO-pick tests in `freeco-api`), not yet on a running daemon.
   labelled conversations the chat page does not list.
 - ⬜ The popup's dispatcher cannot hand a message to a worker copy when the
   CEO is busy (`parallel`): worker copies are not ported yet.
+- ⬜ **Dispatcher and compaction on a cheap tier.** Both run on the default
+  model; point them at a fast, cheap OmniRoute tier, and give agents a model
+  tier per kind of work. Measure with `/api/usage/breakdown` before and after.
+  (From the 2026-10-15 "Next" list of the daemon snapshot.)
+- ⬜ **Faster Claude Code replies.** Each turn starts the CLI through
+  `podman exec`, seconds before the first token; keep one CLI process per
+  agent alive, or use the API directly when a key exists.
+- ⬜ **The dispatcher learns from corrections**: when the owner moves a
+  message elsewhere, remember it for similar messages.
+- ⬜ **Workers in the main chat**: show a busy agent's parallel workers and
+  their conversations on the agent's page.
 
 ### Starnet view — 2026-11-19
 

@@ -8758,7 +8758,12 @@ pub async fn list_providers(State(state): State<Arc<AppState>>) -> impl IntoResp
     let local_providers: Vec<(usize, String, String)> = provider_list
         .iter()
         .enumerate()
-        .filter(|(_, p)| !p.key_required && !p.base_url.is_empty())
+        // Only HTTP endpoints: a CLI provider in a container
+        // (`podman:freeco-claude`) failed this probe every time and showed as
+        // unreachable while it worked.
+        .filter(|(_, p)| {
+            !p.key_required && freeco_kernel_runtime::model_catalog::is_http_probeable(&p.base_url)
+        })
         .map(|(i, p)| (i, p.id.clone(), p.base_url.clone()))
         .collect();
 
@@ -8818,7 +8823,7 @@ pub async fn list_providers(State(state): State<Arc<AppState>>) -> impl IntoResp
                 entry["error"] = serde_json::json!(err);
             }
         } else if !p.key_required {
-            // Local provider with empty base_url (e.g. claude-code) — skip probing
+            // Local provider with no HTTP address (claude-code) — skip probing
             entry["is_local"] = serde_json::json!(true);
         }
 
