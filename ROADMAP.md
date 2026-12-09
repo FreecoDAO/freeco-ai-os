@@ -1,6 +1,6 @@
 # FreEco.ai Roadmap & verified status
 
-_Last verified: **2026-11-21** against this repository's `v0.10.0` tag, the
+_Last verified: **2026-12-09** against this repository's `v1.0.0` tag, the
 running daemon on this machine, and the live OpenRouter model list._
 
 Every claim below was checked against something that can disagree with it — a
@@ -1032,7 +1032,7 @@ Open:
 - ⬜ OmniRoute's dashboard has no login password; loopback binding is the only
   thing closing it.
 
-## Unreleased
+## Shipped in v1.0.0
 
 - ✅ OFP peers run as guests with a limited tool set; every hand-off becomes a task card on the board, closed on success, failure or timeout (#52).
 - ✅ Internal releases publish a public container image; the GHCR 404 that kept v0.10.0 a draft is fixed (#55).
@@ -1049,6 +1049,8 @@ Open:
 - ✅ Obsidian agent skills in `.claude/skills` (#54).
 - ✅ Faster local speech-to-text (Whisper int8) and natural local voices (Kokoro, Piper) through `POST /api/speak` (#68).
 - ✅ The last October daemon work is on main: backup models picked up at boot, no web probe of Claude Code at boot, a "Backup model" notice in chat, team-supervision and CEO hiring rules, feature register and roadmap brought up to date (#71).
+
+## Unreleased
 
 ## Planned — containers, users, local and cloud
 
