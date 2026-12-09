@@ -1,6 +1,6 @@
 //! Bundled skills — compile-time embedded SKILL.md files.
 //!
-//! Ships 66 prompt-only skills inside the Freeco binary via `include_str!()`.
+//! Ships 67 prompt-only skills inside the Freeco binary via `include_str!()`.
 //! User-installed skills with the same name override bundled ones.
 
 use crate::openclaw_compat::convert_skillmd_str;
@@ -198,6 +198,11 @@ pub fn bundled_skills() -> Vec<(&'static str, &'static str)> {
             "apple-design",
             include_str!("../bundled/apple-design/SKILL.md"),
         ),
+        // Working as a team of copies (1)
+        (
+            "plan-split-delegate-gather",
+            include_str!("../bundled/plan-split-delegate-gather/SKILL.md"),
+        ),
     ]
 }
 
@@ -269,7 +274,7 @@ mod tests {
     #[test]
     fn test_bundled_skills_count() {
         let skills = bundled_skills();
-        assert_eq!(skills.len(), 66, "Expected 66 bundled skills");
+        assert_eq!(skills.len(), 67, "Expected 67 bundled skills");
     }
 
     #[test]
