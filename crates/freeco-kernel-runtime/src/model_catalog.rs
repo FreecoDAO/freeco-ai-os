@@ -579,8 +579,9 @@ impl ModelCatalog {
         // Any keyless server with a URL must have answered, whatever its auth
         // label: an OLLAMA_HOST or LMSTUDIO_BASE_URL override marks it
         // "configured", and it was offered while nothing listened. CLI
-        // providers (claude-code) have no URL to probe and are not held back.
-        let keyless_server = !provider.key_required && !provider.base_url.is_empty();
+        // providers (claude-code) have no HTTP URL to probe -- empty, or a
+        // container such as `podman:freeco-claude` -- and are not held back.
+        let keyless_server = !provider.key_required && is_http_probeable(&provider.base_url);
         if keyless_server && self.local_reachable.get(&m.provider.to_lowercase()) != Some(&true) {
             return false;
         }
@@ -4632,6 +4633,15 @@ fn builtin_models() -> Vec<ModelCatalogEntry> {
     ]
 }
 
+/// Whether a provider's base URL is an HTTP endpoint that a reachability
+/// probe can reach. CLI providers have an empty URL or a container address
+/// (`podman:freeco-claude`); probing those always fails, so they were logged
+/// as offline and their models hidden while they worked.
+pub fn is_http_probeable(base_url: &str) -> bool {
+    let url = base_url.trim_start().to_ascii_lowercase();
+    url.starts_with("http://") || url.starts_with("https://")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5618,6 +5628,27 @@ mod tests {
         assert!(
             !c.is_ready(model(&c, "vllm", "vllm-local")),
             "builtin, not listed"
+        );
+    }
+
+    /// A CLI provider run in a container (`podman:freeco-claude`) has no
+    /// HTTP endpoint to probe, so it must not be held back waiting for one.
+    #[test]
+    fn container_cli_provider_is_not_held_back_by_probe() {
+        assert!(is_http_probeable("http://localhost:11434/v1"));
+        assert!(is_http_probeable("https://api.example.com"));
+        assert!(!is_http_probeable("podman:freeco-claude"));
+        assert!(!is_http_probeable(""));
+
+        let mut c = ModelCatalog::new();
+        c.detect_auth();
+        assert!(c.set_provider_url("claude-code", "podman:freeco-claude"));
+        if let Some(p) = c.providers.iter_mut().find(|p| p.id == "claude-code") {
+            p.auth_status = AuthStatus::Configured;
+        }
+        assert!(
+            c.is_ready(model(&c, "claude-code", "claude-code/sonnet")),
+            "never HTTP-probed, still offered"
         );
     }
 
