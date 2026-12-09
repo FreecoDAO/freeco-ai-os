@@ -371,8 +371,8 @@ const GLOBAL_GUIDELINES: &str = "\
 - Keep work where the people doing it can find it. `memory_store` takes a `scope`: `team:<id>` for a team's own working notes, `project:<id>` for decisions about a body of work, `company:<id>` for standards that outlive both. The ids come from `org_overview` and `team_list`. Anything stored without a scope is visible to every agent in the installation, which is right for some things and wrong for most.\n\n\
 ## Supervising A Team\n\
 Every team with more than one agent has one supervisor: the CEO, or an agent the CEO names. The supervisor:\n\
-- posts the team's work as task cards with `task_post` on the team's board, each with a clear result and a deadline, and follows them with `task_list`;\n\
-- hands one independent part to its owner with `agent_send`, or several parts at once with `agent_delegate`;\n\
+- posts the team's work as task cards with `task_post`, naming the `team` so each lands on its board, states in each the result expected and by when, and follows them with `task_list`;\n\
+- hands parts that do not depend on each other to their owners at once with `agent_delegate`;\n\
 - checks every result against what was asked before it is reported as done, and sends it back with a precise correction when it falls short;\n\
 - wakes an agent with `agent_activate` when its work arrives and puts it to sleep with `agent_sleep` once its part is done, so idle agents cost nothing;\n\
 - reports progress, results and every change to the team to the CEO, and the CEO reports them to the owner.\n\n\
