@@ -50,10 +50,31 @@ ENABLE_UI = "false"
 # Multilingual Whisper, loaded at start so the first dictation is not also a
 # download. `small` rather than `base`: noticeably better on Ukrainian, German,
 # French and Italian, and still practical on a CPU.
-PRELOAD_MODELS = '["Systran/faster-whisper-small"]'
+#
+# The voices are loaded at start too, so a spoken reply never waits for a
+# download: Kokoro int8 (English, and French with ff_siwis; Apache-2.0), Piper
+# Thorsten high (German; CC0) and Piper Siwis medium (French fallback). About
+# 0.3 GB in all, fetched once into the `models` volume. Speaches stops if a
+# model here cannot be found or downloaded, so add one only after checking
+# `GET /v1/registry` lists it. No lessac voice: its training data is
+# non-commercial.
+PRELOAD_MODELS = '["Systran/faster-whisper-small","speaches-ai/Kokoro-82M-v1.0-ONNX-int8","speaches-ai/piper-de_DE-thorsten-high","speaches-ai/piper-fr_FR-siwis-medium"]'
 # Keep the speech model loaded; unloading it after five idle minutes (the
 # default) made the next dictation wait for a reload.
 STT_MODEL_TTL = "-1"
+# The same for the voices: the default unloads them after five idle minutes,
+# and the next spoken reply then waits for a reload.
+TTS_MODEL_TTL = "-1"
+
+# Whisper on a CPU. `default` ran the model in float32: four seconds of
+# speech took 32 s to transcribe. int8 is the quantisation CTranslate2 is built
+# for on a CPU, several times faster at nearly the same accuracy. Names from
+# the fork's src/speaches/config.py (WhisperConfig, nested with `__`).
+WHISPER__COMPUTE_TYPE = "int8"
+# 0 leaves the thread count to CTranslate2. Six of this machine's eight
+# threads, so dictation is fast and the rest of FreEco.ai still has room.
+# Lower it on a smaller machine.
+WHISPER__CPU_THREADS = "6"
 
 # Belt and braces: upstream's image already sets these.
 DO_NOT_TRACK = "1"
