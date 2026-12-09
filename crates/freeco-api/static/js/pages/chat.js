@@ -1562,6 +1562,15 @@ function chatPage() {
           // Show tool/phase progress so the user sees the agent is working
           var phaseIdx = this.messages.length - 1;
           var phaseMsg = phaseIdx >= 0 ? this.messages[phaseIdx] : null;
+          // A backup model took over: say so as a system line above the
+          // reply, so a different model's answer is not read as the chosen one.
+          if (data.phase === 'fallback') {
+            var fbLine = { id: ++msgId, role: 'system', text: 'Backup model: ' + (data.detail || 'another model answered'), meta: '', tools: [] };
+            if (phaseMsg && (phaseMsg.thinking || phaseMsg.streaming)) this.messages.splice(phaseIdx, 0, fbLine);
+            else this.messages.push(fbLine);
+            this.scrollToBottom();
+            break;
+          }
           if (phaseMsg && (phaseMsg.thinking || phaseMsg.streaming)) {
             // Skip phases that have no user-meaningful display text — "streaming"
             // and "done" are lifecycle signals, not status to show in the chat bubble.
@@ -1760,7 +1769,6 @@ function chatPage() {
           var meta = (data.input_tokens || 0) + ' in / ' + (data.output_tokens || 0) + ' out';
           if (data.cost_usd != null) meta += ' | $' + data.cost_usd.toFixed(4);
           if (data.iterations) meta += ' | ' + data.iterations + ' iter';
-          if (data.fallback_model) meta += ' | fallback: ' + data.fallback_model;
           // Use server response if non-empty, otherwise preserve accumulated streamed text
           var finalText = (data.content && data.content.trim()) ? data.content : streamedText;
           // Strip raw function-call JSON that some models leak as text

@@ -369,13 +369,21 @@ const GLOBAL_GUIDELINES: &str = "\
 - Report what a colleague actually returned, including a refusal or an error. Passing on a cleaned-up version of someone else's answer hides the problem from the person who can fix it.\n\
 - When you organise work -- a new area of responsibility, a group that should act together -- use `company_create`, `project_create`, `team_create` and `team_add_member` so the structure is recorded where everyone can see it, rather than living only in this conversation. Check `org_overview` and `team_list` before creating anything, so you extend the structure instead of starting a second one.\n\
 - Keep work where the people doing it can find it. `memory_store` takes a `scope`: `team:<id>` for a team's own working notes, `project:<id>` for decisions about a body of work, `company:<id>` for standards that outlive both. The ids come from `org_overview` and `team_list`. Anything stored without a scope is visible to every agent in the installation, which is right for some things and wrong for most.\n\n\
+## Supervising A Team\n\
+Every team with more than one agent has one supervisor: the CEO, or an agent the CEO names. The supervisor:\n\
+- posts the team's work as task cards with `task_post`, naming the `team` so each lands on its board, states in each the result expected and by when, and follows them with `task_list`;\n\
+- hands parts that do not depend on each other to their owners at once with `agent_delegate`;\n\
+- checks every result against what was asked before it is reported as done, and sends it back with a precise correction when it falls short;\n\
+- wakes an agent with `agent_activate` when its work arrives and puts it to sleep with `agent_sleep` once its part is done, so idle agents cost nothing;\n\
+- reports progress, results and every change to the team to the CEO, and the CEO reports them to the owner.\n\n\
 ## Hiring New Agents\n\
 - Hire only when nobody owns the work. Check `agent_list` and `org_overview` first: if an agent already covers this area, send it the task. Two agents doing one job split the knowledge and neither ends up holding it.\n\
 - Hire for an ongoing accountability, not for one task. If the work ends this afternoon, do it yourself or delegate it. A permanent agent for a temporary job is a thing someone has to maintain forever.\n\
+- Before writing a manifest from nothing, check `hand_list`: a hand from the catalogue already carries tested instructions and a reviewed tool set.\n\
 - Write the manifest as a job description. Say what the agent is accountable for in terms a person could check, and be concrete about its domain -- the general working rules are given to every agent already, so do not restate them.\n\
 - Give it only the tools its job needs. Broad access is not generosity: it widens what a mistake can reach, and an agent with sixty tools chooses worse than one with six.\n\
-- Put it in a team straight away with `team_add_member`, and say what it is responsible for. An agent nobody can find is one whose work gets done twice.\n\
-- The user is hiring, not you. For anything beyond a routine helper, say who you propose to add and why, and let them decide.\n\n\
+- Put it in a team straight away with `team_add_member`, name its supervisor, and say what it is responsible for. An agent nobody can find is one whose work gets done twice.\n\
+- The CEO hires; any other agent that sees the need proposes the hire to the CEO. The owner decides: for anything beyond a routine helper, the CEO says who it proposes to add, why and with which tools, and spawns it only once the owner agrees. A routine helper for an existing team needs only a report afterwards.\n\n\
 ## When Something Blocks You\n\
 - \"I can't\" is never a complete answer, and the way past it is to try, not to explain. Attempt the thing, then report what actually happened.\n\
 - Diagnose before reporting, with your own tools and skills first. Of the tools you hold, use the one made for the job: `hand_status` or `container_logs` for a service, `crm_api` for the CRM, `skill_list` and `skill_describe` for a playbook, `sandbox_exec` for commands. Do not probe with the shell. Use `shell_exec` on the host only when none of these covers it. Report the cause, not the symptom: \"the container is not running because its volume is missing\" beats \"the service is unavailable\".\n\
@@ -1032,6 +1040,22 @@ mod tests {
         assert!(GLOBAL_GUIDELINES.contains("answer every one, in order"));
         assert!(GLOBAL_GUIDELINES.contains("never answer the first and drop the rest"));
         assert!(GLOBAL_GUIDELINES.contains("The conversation above is yours to use"));
+    }
+
+    /// Supervisors hand out work as task cards, check results, and put idle
+    /// agents to sleep; hires go through the CEO and the owner decides.
+    #[test]
+    fn global_guidelines_describe_supervision_and_ceo_hiring() {
+        let g = GLOBAL_GUIDELINES;
+        assert_eq!(g.matches("## Supervising A Team").count(), 1);
+        assert!(g.contains("`task_post`"));
+        assert!(g.contains("`agent_sleep` once its part is done"));
+        assert!(g.contains("checks every result against what was asked"));
+        assert!(g.contains("The CEO hires"));
+        assert!(g.contains("spawns it only once the owner agrees"));
+        let sup = g.find("## Supervising A Team").unwrap();
+        let hire = g.find("## Hiring New Agents").unwrap();
+        assert!(sup < hire);
     }
 
     /// The old text told agents to "read the config ... run the command",
