@@ -1034,6 +1034,22 @@ Open:
 
 ## Unreleased
 
+- ✅ OFP peers run as guests with a limited tool set; every hand-off becomes a task card on the board, closed on success, failure or timeout (#52).
+- ✅ Internal releases publish a public container image; the GHCR 404 that kept v0.10.0 a draft is fixed (#55).
+- ✅ FreEco Teams plan documented, marked paused (#56).
+- ✅ The four October chat features from `rescue/daemon-work-2026-10` are on main (#57).
+- ✅ Concierge quick fixes: safe browser login (the owner types credentials and passes captchas), honest prompts naming only real tools, chat image display (#58).
+- ✅ The Concierge has its toolbox: web search, browser, CRM, accounting, sandbox, schedules, knowledge graph, delegation; hand playbooks bundled; no admin or host tools (#59).
+- ✅ Approvals that remember: "Allow always" stores a grant, read-only shell commands run without asking, a deny list always asks, grants are revocable in Settings (#60).
+- ✅ Per-turn budget (tokens and time) and anti-loop: the agent stops and asks instead of burning tokens (#61).
+- ✅ Cargo dependency updates from Dependabot with the code changes they need; security advisories cleared (#62, #63).
+- ✅ Answers start at once: streamed text and a live progress line while tools run (#64).
+- ✅ The agent splits big tasks, forks limited subagents (explore, research, worker), runs them in parallel with time and token caps, and gathers their answers; bundled skill `plan-split-delegate-gather` (#65).
+- ✅ Messages sent mid-turn reach the running agent and survive screen changes; Stop suspends instead of deleting; the sidebar-logo popup is gone (#66).
+- ✅ Obsidian agent skills in `.claude/skills` (#54).
+- ✅ Faster local speech-to-text (Whisper int8) and natural local voices (Kokoro, Piper) through `POST /api/speak` (#68).
+- ✅ The last October daemon work is on main: backup models picked up at boot, no web probe of Claude Code at boot, a "Backup model" notice in chat, team-supervision and CEO hiring rules, feature register and roadmap brought up to date (#71).
+
 ## Planned — containers, users, local and cloud
 
 The sequence matters more than the items. Phase 1 is a gate: every later phase
