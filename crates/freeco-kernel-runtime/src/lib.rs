@@ -44,6 +44,7 @@ pub mod loop_guard;
 pub mod mcp;
 pub mod mcp_server;
 pub mod media_understanding;
+pub mod mid_turn;
 pub mod model_catalog;
 pub mod permission_rules;
 pub mod process_manager;
