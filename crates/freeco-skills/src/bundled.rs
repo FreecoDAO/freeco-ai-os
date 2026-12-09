@@ -1,6 +1,6 @@
 //! Bundled skills — compile-time embedded SKILL.md files.
 //!
-//! Ships 66 prompt-only skills inside the Freeco binary via `include_str!()`.
+//! Ships 67 prompt-only skills inside the Freeco binary via `include_str!()`.
 //! User-installed skills with the same name override bundled ones.
 
 use crate::openclaw_compat::convert_skillmd_str;
@@ -198,7 +198,58 @@ pub fn bundled_skills() -> Vec<(&'static str, &'static str)> {
             "apple-design",
             include_str!("../bundled/apple-design/SKILL.md"),
         ),
+        // Working as a team of copies (1)
+        (
+            "plan-split-delegate-gather",
+            include_str!("../bundled/plan-split-delegate-gather/SKILL.md"),
+        ),
     ]
+}
+
+/// Hand playbooks shared as skills: `(skill name, description, SKILL.md)`.
+///
+/// A hand's own agent gets its SKILL.md in its prompt. Without this list no
+/// other agent could read it, so the Concierge could not use the CRM, the
+/// books or the browser the way the hand does. Same file, one copy: a fix to
+/// a hand's SKILL.md reaches both.
+pub fn hand_playbooks() -> Vec<(&'static str, &'static str, &'static str)> {
+    vec![
+        (
+            "hand-crm",
+            "Playbook for the Twenty CRM hand and the crm_api tool. Setup, login and API key steps.",
+            include_str!("../../freeco-hands/bundled/crm/SKILL.md"),
+        ),
+        (
+            "hand-accounting",
+            "Playbook for the Akaunting hand and the accounting_api tool. Setup and read-only use of the books.",
+            include_str!("../../freeco-hands/bundled/accounting/SKILL.md"),
+        ),
+        (
+            "hand-omniroute",
+            "Playbook for the OmniRoute model gateway hand. Routes, ports and fallbacks.",
+            include_str!("../../freeco-hands/bundled/omniroute/SKILL.md"),
+        ),
+        (
+            "hand-browser",
+            "Playbook for the browser tools. Navigation, reading pages and filling forms.",
+            include_str!("../../freeco-hands/bundled/browser/SKILL.md"),
+        ),
+    ]
+}
+
+/// Give a hand playbook the SKILL.md frontmatter a bundled skill needs. Any
+/// frontmatter the hand file has is replaced, so the skill name is ours.
+pub fn hand_playbook_skillmd(name: &str, description: &str, content: &str) -> String {
+    let content = content.replace("\r\n", "\n");
+    let trimmed = content.trim_start();
+    let body = trimmed
+        .strip_prefix("---")
+        .and_then(|rest| rest.find("\n---").map(|end| &rest[end + 4..]))
+        .unwrap_or(trimmed);
+    format!(
+        "---\nname: {name}\ndescription: \"{description}\"\n---\n{}",
+        body.trim_start()
+    )
 }
 
 /// Parse a bundled SKILL.md into a `SkillManifest`.
@@ -223,7 +274,7 @@ mod tests {
     #[test]
     fn test_bundled_skills_count() {
         let skills = bundled_skills();
-        assert_eq!(skills.len(), 66, "Expected 66 bundled skills");
+        assert_eq!(skills.len(), 67, "Expected 67 bundled skills");
     }
 
     #[test]
@@ -280,6 +331,34 @@ mod tests {
                     name, warnings
                 );
             }
+        }
+    }
+
+    #[test]
+    fn hand_playbooks_load_as_bundled_skills() {
+        use crate::registry::SkillRegistry;
+        use crate::verify::SkillVerifier;
+
+        for (name, description, content) in hand_playbooks() {
+            let md = hand_playbook_skillmd(name, description, content);
+            let manifest = parse_bundled(name, &md).expect("hand playbook parses");
+            assert_eq!(manifest.skill.name, name);
+            assert_eq!(manifest.skill.description, description);
+            let ctx = manifest.prompt_context.expect("has a body");
+            assert!(!ctx.is_empty(), "{name} has an empty body");
+            assert!(!ctx.starts_with("---"), "{name} kept the hand frontmatter");
+            let critical = SkillVerifier::scan_prompt_content(&ctx)
+                .iter()
+                .any(|w| matches!(w.severity, crate::verify::WarningSeverity::Critical));
+            assert!(!critical, "{name} would be blocked by the scan");
+        }
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut registry = SkillRegistry::new(dir.path().to_path_buf());
+        let count = registry.load_bundled();
+        assert_eq!(count, bundled_skills().len() + hand_playbooks().len());
+        for (name, _, _) in hand_playbooks() {
+            assert!(registry.get(name).is_some(), "{name} not in the registry");
         }
     }
 

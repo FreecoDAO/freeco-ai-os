@@ -75,7 +75,7 @@ impl LineAdapter {
     ///
     /// The signature is computed as `Base64(HMAC-SHA256(channel_secret, body))`.
     fn verify_signature(&self, body: &[u8], signature: &str) -> bool {
-        use hmac::{Hmac, Mac};
+        use hmac::{Hmac, KeyInit, Mac};
         use sha2::Sha256;
 
         type HmacSha256 = Hmac<Sha256>;
@@ -664,7 +664,7 @@ mod tests {
 
         // Compute the expected signature manually
         use base64::Engine;
-        use hmac::{Hmac, Mac};
+        use hmac::{Hmac, KeyInit, Mac};
         use sha2::Sha256;
         type HmacSha256 = Hmac<Sha256>;
 
@@ -708,7 +708,7 @@ mod tests {
     #[test]
     fn test_verify_signature_wrong_secret() {
         use base64::Engine;
-        use hmac::{Hmac, Mac};
+        use hmac::{Hmac, KeyInit, Mac};
         use sha2::Sha256;
         type HmacSha256 = Hmac<Sha256>;
 

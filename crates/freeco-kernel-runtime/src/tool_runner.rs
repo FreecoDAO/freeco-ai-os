@@ -116,6 +116,51 @@ tokio::task_local! {
     /// The tool call whose human approval the agent loop already obtained,
     /// outside the tool deadline. Set only by [`run_approved`].
     static APPROVED_TOOL_CALL: String;
+    /// The limits of the delegated subtask this run belongs to, if any.
+    static SUBTASK_SCOPE: Arc<SubtaskScope>;
+}
+
+/// The limits of one limited copy forked with `agent_delegate`: the tools it
+/// may use and the tokens it may spend.
+///
+/// Carried as a task-local so every run inside the subtask -- the copy's own
+/// and any agent it asks in turn -- builds its tool list and executes its
+/// calls inside them. Nothing a copy starts can hold more than the copy.
+#[derive(Debug)]
+pub struct SubtaskScope {
+    /// What the copy was forked as.
+    pub profile: crate::tool_policy::SubtaskProfile,
+    /// The tools it may use, a subset of its parent's.
+    pub tools: Vec<String>,
+    /// The tokens it may spend across every model call it makes.
+    pub tokens: Arc<crate::drivers::token_cap::TokenBudget>,
+}
+
+impl SubtaskScope {
+    /// Whether the copy may use `tool`.
+    pub fn allows(&self, tool: &str) -> bool {
+        let tool = normalize_tool_name(tool);
+        self.tools.iter().any(|t| normalize_tool_name(t) == tool)
+    }
+}
+
+/// The subtask the current run belongs to, if it is one.
+pub fn current_subtask() -> Option<Arc<SubtaskScope>> {
+    SUBTASK_SCOPE.try_with(Arc::clone).ok()
+}
+
+/// Run `fut` inside `scope`, or unchanged when `scope` is `None`.
+///
+/// For a run moved onto a task of its own, as [`with_agent_depth`]: without
+/// it a nested run would lose its subtask's limits.
+pub async fn with_subtask<F: std::future::Future>(
+    scope: Option<Arc<SubtaskScope>>,
+    fut: F,
+) -> F::Output {
+    match scope {
+        Some(scope) => SUBTASK_SCOPE.scope(scope, fut).await,
+        None => fut.await,
+    }
 }
 
 /// Get the current inter-agent call depth from the task-local context.
@@ -157,6 +202,25 @@ fn refuse_before_approval(
                 tool_use_id: tool_use_id.to_string(),
                 content: format!(
                     "Permission denied: agent does not have capability to use tool '{tool_name}'"
+                ),
+                is_error: true,
+            });
+        }
+    }
+
+    // Defence in depth: a limited copy's tool list already leaves these out.
+    if let Some(scope) = current_subtask() {
+        if !scope.allows(tool_name) {
+            warn!(
+                tool_name,
+                profile = scope.profile.as_str(),
+                "Refused: tool outside the subtask's toolbox"
+            );
+            return Some(ToolResult {
+                tool_use_id: tool_use_id.to_string(),
+                content: format!(
+                    "Permission denied: '{tool_name}' is not in this task's toolbox ({} copy). Do the task with the tools you have, or say in your reply what is missing.",
+                    scope.profile.as_str()
                 ),
                 is_error: true,
             });
@@ -315,12 +379,39 @@ async fn approval_gate(
             && (kh.requires_approval(tool_name) || ALWAYS_ASK_TOOLS.contains(&tool_name))
         {
             let agent_id_str = caller_agent_id.unwrap_or("unknown");
+            // The deny list always asks. Otherwise a read-only command, or a
+            // call the owner already chose "Always allow" for, runs without
+            // asking again (see `permission_rules`).
+            // A grant is per agent, so a call with no known agent is never
+            // remembered.
+            let remember_prefix = caller_agent_id
+                .and_then(|_| crate::permission_rules::remember_prefix(tool_name, input));
+            if crate::permission_rules::is_read_only(tool_name, input) {
+                debug!(tool_name, "Approval skipped: read-only command");
+                return None;
+            }
+            if let (Some(prefix), Some(agent_id)) = (remember_prefix.as_deref(), caller_agent_id) {
+                if kh.has_permission_grant(agent_id, tool_name, prefix) {
+                    debug!(tool_name, prefix, "Approval skipped: owner's grant");
+                    return None;
+                }
+            }
             let input_str = input.to_string();
-            let summary = format!(
-                "{}: {}",
-                tool_name,
-                freeco_types::truncate_str(&input_str, 200)
-            );
+            // A long input is cut for display. The hash of the full input is
+            // added so two calls that differ only after the cut get different
+            // summaries. A parked turn reuses a late answer for the same
+            // summary, so it must not match a different command.
+            let summary = if input_str.len() > 200 {
+                use sha2::{Digest, Sha256};
+                format!(
+                    "{}: {} (full input sha256 {})",
+                    tool_name,
+                    freeco_types::truncate_str(&input_str, 200),
+                    hex::encode(Sha256::digest(input_str.as_bytes()))
+                )
+            } else {
+                format!("{tool_name}: {input_str}")
+            };
             // The agent's own reason, when it supplied one. Any tool may carry
             // `purpose`; the approval-gated ones ask for it in their schema.
             let purpose = input
@@ -329,7 +420,13 @@ async fn approval_gate(
                 .map(str::trim)
                 .filter(|p| !p.is_empty());
             match kh
-                .request_approval(agent_id_str, tool_name, &summary, purpose)
+                .request_approval_rememberable(
+                    agent_id_str,
+                    tool_name,
+                    &summary,
+                    purpose,
+                    remember_prefix.as_deref(),
+                )
                 .await
             {
                 Ok(true) => {
@@ -1382,31 +1479,41 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "agent_delegate".to_string(),
             description: "Hand one or more tasks to agents and have them worked on at the same \
-                          time. Each task runs in a fresh conversation of its agent, with its own \
-                          context, filed under the same project as this conversation. Waits for \
-                          all of them and returns every result together, each with the \
-                          conversation it ran in. Leave `agent` out to hand a task to a worker \
-                          copy of yourself (same model, tools and workspace; it sleeps when \
-                          done), or to a fresh conversation of yourself when every worker is \
-                          busy. Split independent work into separate tasks \
-                          so they run in parallel; use agent_send instead for a quick question \
-                          inside another agent's ongoing conversation.".to_string(),
+                          time (at most 4 run at once; the rest wait their turn). Each task runs \
+                          in a fresh conversation of its agent, filed under the same project as \
+                          this conversation. Waits for all of them and returns every result \
+                          together, in the order given, each with the conversation it ran in. \
+                          Leave `agent` out and set `profile` to fork a limited copy of yourself: \
+                          explore (read files and memory only), research (explore plus the web) \
+                          or worker (your tools, minus admin, shell, Hands, containers and \
+                          schedules). Without a profile a copy is a worker. Copies never get a \
+                          tool you lack, and a copy of a copy cannot fork again. Each task has \
+                          its own time limit and a copy its own token cap; a task that runs out \
+                          reports an error and the others keep their results. Set `context` to \
+                          \"auto\" to give tasks a short summary of this conversation. Use \
+                          agent_send instead for a quick question inside another agent's \
+                          ongoing conversation.".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "tasks": {
                         "type": "array",
-                        "description": "The tasks, all started at once (at most 8)",
+                        "description": "The tasks (at most 8; at most 4 run at the same time)",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "agent": { "type": "string", "description": "Agent name or UUID; omit for a worker copy of yourself" },
+                                "agent": { "type": "string", "description": "Agent name or UUID; omit for a limited copy of yourself" },
                                 "title": { "type": "string", "description": "A few words naming the task" },
-                                "task": { "type": "string", "description": "Everything the agent needs to do it: the goal, the facts, what to hand back" }
+                                "task": { "type": "string", "description": "Everything the agent needs to do it: the goal, the facts, and the exact shape of the answer to hand back (with links, paths or ids as evidence)" },
+                                "profile": { "type": "string", "enum": ["explore", "research", "worker"], "description": "Only when `agent` is omitted: explore = read-only, research = read plus web, worker = may write. Default worker" },
+                                "context": { "type": "string", "description": "\"auto\" for a summary of this conversation, other text as background, or \"none\". Overrides the top-level context" },
+                                "timeout_secs": { "type": "integer", "description": "Seconds this task may run (default 300, capped so the whole call fits its own limit)" },
+                                "max_tokens": { "type": "integer", "description": "Only when `agent` is omitted: tokens the copy may spend (default 60000, 5000 to 150000)" }
                             },
                             "required": ["task"]
                         }
-                    }
+                    },
+                    "context": { "type": "string", "description": "Background for every task: \"auto\" for a summary of this conversation, other text, or \"none\" (default)" }
                 },
                 "required": ["tasks"]
             }),
@@ -2995,6 +3102,9 @@ async fn tool_agent_delegate(
     kernel: Option<&Arc<dyn KernelHandle>>,
     caller_agent_id: Option<&str>,
 ) -> Result<String, String> {
+    use crate::kernel_handle::{DelegateOptions, TaskContext};
+    use crate::tool_policy::{SubtaskProfile, MAX_SUBTASK_DEPTH};
+
     let kh = require_kernel(kernel)?;
     let tasks = input["tasks"]
         .as_array()
@@ -3009,15 +3119,17 @@ async fn tool_agent_delegate(
             tasks.len()
         ));
     }
+    let shared_context = parse_task_context(&input["context"]);
     // Every task is checked before any starts: half a fan-out is harder to
     // reason about than a refusal.
-    let mut planned: Vec<(Option<String>, String, String)> = Vec::with_capacity(tasks.len());
+    let mut planned: Vec<PlannedTask> = Vec::with_capacity(tasks.len());
     for (i, t) in tasks.iter().enumerate() {
+        let n = i + 1;
         let task = t["task"]
             .as_str()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| format!("Task {} has no 'task' text", i + 1))?;
+            .ok_or_else(|| format!("Task {n} has no 'task' text"))?;
         let agent = t["agent"]
             .as_str()
             .or_else(|| t["agent_id"].as_str())
@@ -3033,7 +3145,56 @@ async fn tool_agent_delegate(
                 let first = task.lines().next().unwrap_or(task);
                 crate::str_utils::safe_truncate_str(first, 60).to_string()
             });
-        planned.push((agent, title, task.to_string()));
+        let profile = match t["profile"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            None => None,
+            Some(name) => Some(SubtaskProfile::parse(name).ok_or_else(|| {
+                format!("Task {n}: unknown profile '{name}'. Use explore, research or worker.")
+            })?),
+        };
+        let max_tokens = t["max_tokens"].as_u64();
+        let profile = match (&agent, profile) {
+            (Some(name), Some(_)) => {
+                return Err(format!(
+                    "Task {n} names the agent '{name}' and a profile. A profile is for a \
+                     limited copy of yourself: leave `agent` out to fork one, or drop the \
+                     profile to hand the task to {name}."
+                ))
+            }
+            (Some(name), None) if max_tokens.is_some() => {
+                return Err(format!(
+                    "Task {n}: max_tokens applies to copies of yourself only; drop it to hand \
+                     the task to {name}."
+                ))
+            }
+            (Some(_), None) => None,
+            // A copy of yourself is always limited: without a profile it is a
+            // worker, which still leaves out every admin and host tool.
+            (None, p) => Some(p.unwrap_or(SubtaskProfile::Worker)),
+        };
+        let context = match parse_task_context(&t["context"]) {
+            TaskContext::None => shared_context.clone(),
+            own => own,
+        };
+        planned.push(PlannedTask {
+            agent,
+            title,
+            task: task.to_string(),
+            requested_timeout: t["timeout_secs"].as_u64(),
+            opts: DelegateOptions {
+                profile,
+                context,
+                max_tokens: profile.map(|_| {
+                    max_tokens
+                        .unwrap_or(DEFAULT_SUBTASK_TOKENS)
+                        .clamp(MIN_SUBTASK_TOKENS, MAX_SUBTASK_TOKENS)
+                }),
+                timeout: None,
+            },
+        });
     }
 
     let current_depth = AGENT_CALL_DEPTH.try_with(|d| d.get()).unwrap_or(0);
@@ -3043,50 +3204,81 @@ async fn tool_agent_delegate(
              Do this part yourself, or use the task queue instead."
         ));
     }
+    if current_depth >= MAX_SUBTASK_DEPTH && planned.iter().any(|p| p.opts.profile.is_some()) {
+        return Err(format!(
+            "Copies of copies stop at depth {MAX_SUBTASK_DEPTH}: do this part yourself and \
+             report it in your reply."
+        ));
+    }
 
-    let runs = planned.iter().map(|(agent, title, task)| async move {
-        kh.delegate_task(caller_agent_id, agent.as_deref(), title, task)
-            .await
-    });
+    let count = planned.len();
+    let runs: Vec<_> = planned
+        .iter()
+        .map(|p| {
+            let limit = subtask_time_limit(p.requested_timeout, count);
+            let mut opts = p.opts.clone();
+            opts.timeout = limit;
+            let backstop =
+                limit.map(|l| l + std::time::Duration::from_secs(SUBTASK_TIMEOUT_GRACE_SECS));
+            let fut = async move {
+                kh.delegate_task_with(caller_agent_id, p.agent.as_deref(), &p.title, &p.task, opts)
+                    .await
+            };
+            (backstop, fut)
+        })
+        .collect();
     let outcomes = AGENT_CALL_DEPTH
         .scope(
             std::cell::Cell::new(current_depth + 1),
-            futures::future::join_all(runs),
+            gather_in_order(runs),
         )
         .await;
 
     let per_reply =
-        (MAX_DELEGATED_RESULTS_TOTAL_BYTES / planned.len().max(1)).min(MAX_DELEGATED_RESULT_BYTES);
+        (MAX_DELEGATED_RESULTS_TOTAL_BYTES / count.max(1)).min(MAX_DELEGATED_RESULT_BYTES);
     let mut finished = 0usize;
     let results: Vec<serde_json::Value> = planned
         .iter()
         .zip(outcomes)
-        .map(|((agent, title, _), outcome)| match outcome {
-            Ok(done) => {
-                finished += 1;
-                let reply: String = if done.reply.len() > per_reply {
-                    let mut r =
-                        crate::str_utils::safe_truncate_str(&done.reply, per_reply).to_string();
-                    r.push_str("\n[... cut here; the whole reply is in its conversation]");
-                    r
-                } else {
-                    done.reply
-                };
-                serde_json::json!({
-                    "title": title,
-                    "agent": done.agent_name,
-                    "agent_id": done.agent_id,
-                    "conversation": done.session_id,
-                    "ok": true,
-                    "reply": reply,
-                })
+        .map(|(p, outcome)| {
+            let mut entry = match outcome {
+                Ok(done) => {
+                    finished += 1;
+                    let reply: String = if done.reply.len() > per_reply {
+                        let mut r =
+                            crate::str_utils::safe_truncate_str(&done.reply, per_reply).to_string();
+                        r.push_str("\n[... cut here; the whole reply is in its conversation]");
+                        r
+                    } else {
+                        done.reply
+                    };
+                    let mut v = serde_json::json!({
+                        "title": p.title,
+                        "agent": done.agent_name,
+                        "agent_id": done.agent_id,
+                        "conversation": done.session_id,
+                        "ok": true,
+                        "reply": reply,
+                    });
+                    if let Some(n) = done.tools_granted {
+                        v["tools_granted_count"] = serde_json::json!(n);
+                    }
+                    if let Some(n) = done.tokens_used {
+                        v["tokens_used"] = serde_json::json!(n);
+                    }
+                    v
+                }
+                Err(e) => serde_json::json!({
+                    "title": p.title,
+                    "agent": p.agent.as_deref().unwrap_or("(yourself)"),
+                    "ok": false,
+                    "error": e,
+                }),
+            };
+            if let Some(profile) = p.opts.profile {
+                entry["profile"] = serde_json::json!(profile.as_str());
             }
-            Err(e) => serde_json::json!({
-                "title": title,
-                "agent": agent.as_deref().unwrap_or("(yourself)"),
-                "ok": false,
-                "error": e,
-            }),
+            entry
         })
         .collect();
 
@@ -3095,6 +3287,116 @@ async fn tool_agent_delegate(
         "results": results,
     }))
     .map_err(|e| e.to_string())
+}
+
+/// One task of an `agent_delegate` call, checked and ready to start.
+struct PlannedTask {
+    agent: Option<String>,
+    title: String,
+    task: String,
+    requested_timeout: Option<u64>,
+    opts: crate::kernel_handle::DelegateOptions,
+}
+
+/// Most delegated tasks running at the same time; the rest wait their turn.
+/// Matches the four worker copies an agent may have, so a copy does not fall
+/// back to the caller's own conversation for lack of a free worker.
+const MAX_PARALLEL_SUBTASKS: usize = 4;
+
+/// Time a delegated task gets when the call does not say.
+const DEFAULT_SUBTASK_TIMEOUT_SECS: u64 = 300;
+
+/// Most time one delegated task may get. Below the 600 s the agent loop
+/// gives the whole `agent_delegate` call, so a slow task is cut here, with
+/// the others' results kept, instead of losing the whole call there.
+const MAX_SUBTASK_TIMEOUT_SECS: u64 = 540;
+
+/// Least time one delegated task gets.
+const MIN_SUBTASK_TIMEOUT_SECS: u64 = 10;
+
+/// Extra time before the tool gives up on a task the kernel should already
+/// have stopped.
+const SUBTASK_TIMEOUT_GRACE_SECS: u64 = 15;
+
+/// Tokens a copy of yourself may spend when the call does not say.
+const DEFAULT_SUBTASK_TOKENS: u64 = 60_000;
+/// Fewest tokens a copy may be given.
+const MIN_SUBTASK_TOKENS: u64 = 5_000;
+/// Most tokens a copy may be given.
+const MAX_SUBTASK_TOKENS: u64 = 150_000;
+
+/// Longest background text handed to a task, in characters.
+const MAX_TASK_CONTEXT_CHARS: usize = 4_000;
+
+/// `context` as given: `"auto"` for the asking conversation, other text as
+/// background, nothing or `"none"` for none.
+fn parse_task_context(value: &serde_json::Value) -> crate::kernel_handle::TaskContext {
+    use crate::kernel_handle::TaskContext;
+    match value.as_str().map(str::trim) {
+        None | Some("") => TaskContext::None,
+        Some(s) if s.eq_ignore_ascii_case("none") => TaskContext::None,
+        Some(s) if s.eq_ignore_ascii_case("auto") => TaskContext::Auto,
+        Some(s) => TaskContext::Given(s.chars().take(MAX_TASK_CONTEXT_CHARS).collect()),
+    }
+}
+
+/// How long one of `tasks` delegated tasks may run.
+///
+/// The tasks run four at a time, so the rounds together must fit in the time
+/// the agent loop gives the whole call. When the operator switched that limit
+/// off (slow local models), a task is limited only if the call asks for it.
+fn subtask_time_limit(requested: Option<u64>, tasks: usize) -> Option<std::time::Duration> {
+    subtask_time_limit_within(
+        crate::agent_loop::tool_timeout_for("agent_delegate"),
+        requested,
+        tasks,
+    )
+}
+
+/// [`subtask_time_limit`] for a whole-call limit of `outer`.
+fn subtask_time_limit_within(
+    outer: Option<std::time::Duration>,
+    requested: Option<u64>,
+    tasks: usize,
+) -> Option<std::time::Duration> {
+    let rounds = tasks.div_ceil(MAX_PARALLEL_SUBTASKS).max(1) as u64;
+    let secs = match outer {
+        None => requested?,
+        Some(outer) => {
+            let room = outer
+                .as_secs()
+                .saturating_sub(2 * SUBTASK_TIMEOUT_GRACE_SECS)
+                .min(MAX_SUBTASK_TIMEOUT_SECS)
+                / rounds;
+            requested.unwrap_or(DEFAULT_SUBTASK_TIMEOUT_SECS).min(room)
+        }
+    };
+    Some(std::time::Duration::from_secs(
+        secs.max(MIN_SUBTASK_TIMEOUT_SECS),
+    ))
+}
+
+/// Run `runs` at most [`MAX_PARALLEL_SUBTASKS`] at a time and return their
+/// results in the order given. A run that outlives its limit becomes an
+/// error; the others keep their results.
+async fn gather_in_order<T, Fut>(
+    runs: Vec<(Option<std::time::Duration>, Fut)>,
+) -> Vec<Result<T, String>>
+where
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    use futures::StreamExt;
+    futures::stream::iter(runs.into_iter().map(|(limit, fut)| async move {
+        match limit {
+            Some(limit) => tokio::time::timeout(limit, fut)
+                .await
+                .unwrap_or_else(|_| Err(format!("timed out after {}s", limit.as_secs()))),
+            None => fut.await,
+        }
+    }))
+    .buffered(MAX_PARALLEL_SUBTASKS)
+    .collect()
+    .await
 }
 
 async fn tool_agent_spawn(
@@ -6230,6 +6532,71 @@ mod tests {
         assert_eq!(fake.approvals_asked(), 3);
     }
 
+    async fn gate(kernel: &Arc<dyn KernelHandle>, tool: &str, command: &str) -> bool {
+        let input = serde_json::json!({ "command": command });
+        approval_gate("call", tool, &input, Some(kernel), Some("agent-1"), None)
+            .await
+            .is_none()
+    }
+
+    #[tokio::test]
+    async fn read_only_commands_skip_the_question() {
+        let fake = Arc::new(FakeKernelHandle::new().gating("shell_exec"));
+        let kernel: Arc<dyn KernelHandle> = fake.clone();
+        assert!(gate(&kernel, "shell_exec", "ls -la").await);
+        assert!(gate(&kernel, "shell_exec", "grep -n main src/main.rs").await);
+        assert_eq!(fake.approvals_asked(), 0);
+
+        // Not read-only: asked, and "Always allow" would store the prefix.
+        assert!(gate(&kernel, "shell_exec", "git log --oneline").await);
+        assert!(gate(&kernel, "shell_exec", "find . -delete").await);
+        assert_eq!(fake.approvals_asked(), 2);
+        assert_eq!(
+            *fake.prefixes.lock().unwrap(),
+            vec![Some("git log".to_string()), None]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_grant_skips_the_question_for_the_same_prefix_only() {
+        let fake = Arc::new(FakeKernelHandle::new().gating("shell_exec").with_grant(
+            "agent-1",
+            "shell_exec",
+            "git log",
+        ));
+        let kernel: Arc<dyn KernelHandle> = fake.clone();
+        assert!(gate(&kernel, "shell_exec", "git log -5").await);
+        assert_eq!(fake.approvals_asked(), 0);
+        assert!(gate(&kernel, "shell_exec", "git push").await);
+        assert_eq!(fake.approvals_asked(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_deny_list_ignores_grants() {
+        let fake = Arc::new(
+            FakeKernelHandle::new()
+                .gating("shell_exec")
+                .with_grant("agent-1", "shell_exec", "rm")
+                .with_grant("agent-1", "shell_exec", "cat")
+                .with_grant("agent-1", "skill_install_github", ""),
+        );
+        let kernel: Arc<dyn KernelHandle> = fake.clone();
+        assert!(gate(&kernel, "shell_exec", "rm -rf build").await);
+        assert!(gate(&kernel, "shell_exec", "cat .env").await);
+        let input = serde_json::json!({"source": "o/r"});
+        approval_gate(
+            "call",
+            "skill_install_github",
+            &input,
+            Some(&kernel),
+            Some("agent-1"),
+            None,
+        )
+        .await;
+        assert_eq!(fake.approvals_asked(), 3);
+        assert_eq!(*fake.prefixes.lock().unwrap(), vec![None, None, None]);
+    }
+
     #[tokio::test]
     async fn nobody_is_asked_about_a_call_that_will_be_refused() {
         let fake = Arc::new(FakeKernelHandle::new());
@@ -7257,6 +7624,12 @@ mod tests {
         cancelled: std::sync::Mutex<Vec<String>>,
         jobs: std::sync::Mutex<Vec<serde_json::Value>>,
         approval_requests: std::sync::atomic::AtomicUsize,
+        /// Tools the fake policy gates. Empty unless a test asks.
+        gated: Vec<String>,
+        /// (agent, tool, prefix) grants the owner "remembered".
+        grants: std::sync::Mutex<Vec<(String, String, String)>>,
+        /// The remember prefix of each approval request, in order.
+        prefixes: std::sync::Mutex<Vec<Option<String>>>,
     }
 
     impl FakeKernelHandle {
@@ -7266,7 +7639,24 @@ mod tests {
                 cancelled: std::sync::Mutex::new(Vec::new()),
                 jobs: std::sync::Mutex::new(Vec::new()),
                 approval_requests: std::sync::atomic::AtomicUsize::new(0),
+                gated: Vec::new(),
+                grants: std::sync::Mutex::new(Vec::new()),
+                prefixes: std::sync::Mutex::new(Vec::new()),
             }
+        }
+
+        fn gating(mut self, tool: &str) -> Self {
+            self.gated.push(tool.to_string());
+            self
+        }
+
+        fn with_grant(self, agent: &str, tool: &str, prefix: &str) -> Self {
+            self.grants.lock().unwrap().push((
+                agent.to_string(),
+                tool.to_string(),
+                prefix.to_string(),
+            ));
+            self
         }
 
         fn approvals_asked(&self) -> usize {
@@ -7293,6 +7683,39 @@ mod tests {
             self.approval_requests
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(true)
+        }
+
+        async fn request_approval_rememberable(
+            &self,
+            agent_id: &str,
+            tool_name: &str,
+            action_summary: &str,
+            purpose: Option<&str>,
+            remember_prefix: Option<&str>,
+        ) -> Result<bool, String> {
+            self.prefixes
+                .lock()
+                .unwrap()
+                .push(remember_prefix.map(str::to_string));
+            self.request_approval(agent_id, tool_name, action_summary, purpose)
+                .await
+        }
+
+        fn requires_approval(&self, tool_name: &str) -> bool {
+            self.gated.iter().any(|t| t == tool_name)
+        }
+
+        fn has_permission_grant(
+            &self,
+            agent_id: &str,
+            tool_name: &str,
+            command_prefix: &str,
+        ) -> bool {
+            self.grants
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(a, t, p)| a == agent_id && t == tool_name && p == command_prefix)
         }
 
         // Test double. Records nothing and touches no real key store: a mock
@@ -7866,5 +8289,202 @@ mod tests {
         // FreecoKernel wires known_secrets; the tool itself is pure output.
         // Guard against it accidentally landing in an always-ask list.
         assert!(!ALWAYS_ASK_TOOLS.contains(&"system_info"));
+    }
+
+    // --- agent_delegate: limited copies ---
+
+    fn delegate_handle() -> Arc<dyn crate::kernel_handle::KernelHandle> {
+        Arc::new(FakeKernelHandle::new())
+    }
+
+    #[tokio::test]
+    async fn a_profile_with_a_named_agent_is_refused_before_anything_starts() {
+        let handle = delegate_handle();
+        let err = tool_agent_delegate(
+            &serde_json::json!({ "tasks": [
+                { "task": "read the notes", "profile": "explore" },
+                { "agent": "researcher", "task": "find prices", "profile": "research" }
+            ]}),
+            Some(&handle),
+            Some("lead"),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("Task 2"), "{err}");
+        assert!(err.contains("profile"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn an_unknown_profile_is_refused() {
+        let handle = delegate_handle();
+        let err = tool_agent_delegate(
+            &serde_json::json!({ "tasks": [{ "task": "x", "profile": "admin" }] }),
+            Some(&handle),
+            Some("lead"),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("unknown profile"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_copy_of_a_copy_may_not_fork_again() {
+        let handle = delegate_handle();
+        let err = AGENT_CALL_DEPTH
+            .scope(
+                std::cell::Cell::new(crate::tool_policy::MAX_SUBTASK_DEPTH),
+                tool_agent_delegate(
+                    &serde_json::json!({ "tasks": [{ "task": "x", "profile": "explore" }] }),
+                    Some(&handle),
+                    Some("lead"),
+                ),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("do this part yourself"), "{err}");
+    }
+
+    /// A kernel that cannot limit a copy refuses it rather than running a
+    /// full-strength copy, and a copy without a profile is still limited.
+    #[tokio::test]
+    async fn a_copy_is_never_run_unlimited() {
+        let handle = delegate_handle();
+        let out = tool_agent_delegate(
+            &serde_json::json!({ "tasks": [{ "title": "t", "task": "x" }] }),
+            Some(&handle),
+            Some("lead"),
+        )
+        .await
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["results"][0]["ok"], false);
+        assert_eq!(v["results"][0]["profile"], "worker");
+        assert!(v["results"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("Limited copies"));
+    }
+
+    #[tokio::test]
+    async fn results_come_back_in_the_order_given() {
+        // The first task finishes last.
+        let runs: Vec<_> = [40u64, 5, 20, 1]
+            .into_iter()
+            .enumerate()
+            .map(|(i, ms)| {
+                let fut = async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                    Ok::<usize, String>(i)
+                };
+                (None, fut)
+            })
+            .collect();
+        let out = gather_in_order(runs).await;
+        let order: Vec<usize> = out.into_iter().map(|r| r.unwrap()).collect();
+        assert_eq!(order, vec![0, 1, 2, 3]);
+    }
+
+    #[tokio::test]
+    async fn no_more_than_four_tasks_run_at_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let running = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let runs: Vec<_> = (0..8)
+            .map(|i| {
+                let running = Arc::clone(&running);
+                let peak = Arc::clone(&peak);
+                let fut = async move {
+                    let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(now, Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    running.fetch_sub(1, Ordering::SeqCst);
+                    Ok::<usize, String>(i)
+                };
+                (None, fut)
+            })
+            .collect();
+        let out = gather_in_order(runs).await;
+        assert_eq!(out.len(), 8);
+        assert!(out.iter().all(|r| r.is_ok()));
+        assert_eq!(peak.load(Ordering::SeqCst), MAX_PARALLEL_SUBTASKS);
+    }
+
+    #[tokio::test]
+    async fn a_task_that_runs_out_of_time_keeps_the_others_results() {
+        type Run = std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<&'static str, String>> + Send>,
+        >;
+        let slow = std::time::Duration::from_secs(30);
+        let runs: Vec<(Option<std::time::Duration>, Run)> = vec![
+            (
+                Some(std::time::Duration::from_secs(5)),
+                Box::pin(async { Ok("first") }),
+            ),
+            (
+                Some(std::time::Duration::from_millis(20)),
+                Box::pin(async move {
+                    tokio::time::sleep(slow).await;
+                    Ok("never")
+                }),
+            ),
+            (
+                Some(std::time::Duration::from_secs(5)),
+                Box::pin(async { Ok("third") }),
+            ),
+        ];
+        let out = gather_in_order(runs).await;
+        assert_eq!(out[0], Ok("first"));
+        assert!(out[1].as_ref().unwrap_err().contains("timed out"));
+        assert_eq!(out[2], Ok("third"));
+    }
+
+    #[test]
+    fn every_round_of_tasks_fits_inside_the_whole_call_limit() {
+        let outer = std::time::Duration::from_secs(600);
+        for tasks in 1..=MAX_DELEGATED_TASKS {
+            for requested in [None, Some(5), Some(300), Some(10_000)] {
+                let limit = subtask_time_limit_within(Some(outer), requested, tasks)
+                    .expect("limited when the call is");
+                let rounds = tasks.div_ceil(MAX_PARALLEL_SUBTASKS) as u64;
+                let worst = rounds * (limit.as_secs() + SUBTASK_TIMEOUT_GRACE_SECS);
+                assert!(worst < outer.as_secs(), "{tasks} tasks, {requested:?}");
+                assert!(limit.as_secs() <= MAX_SUBTASK_TIMEOUT_SECS);
+                assert!(limit.as_secs() >= MIN_SUBTASK_TIMEOUT_SECS);
+            }
+        }
+        assert_eq!(
+            subtask_time_limit_within(Some(outer), None, 1),
+            Some(std::time::Duration::from_secs(DEFAULT_SUBTASK_TIMEOUT_SECS))
+        );
+        // The operator switched the whole-call limit off: only an asked-for
+        // limit applies.
+        assert_eq!(subtask_time_limit_within(None, None, 3), None);
+        assert_eq!(
+            subtask_time_limit_within(None, Some(900), 3),
+            Some(std::time::Duration::from_secs(900))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_subtask_refuses_tools_outside_its_toolbox() {
+        let scope = Arc::new(SubtaskScope {
+            profile: crate::tool_policy::SubtaskProfile::Explore,
+            tools: vec!["file_read".to_string()],
+            tokens: Arc::new(crate::drivers::token_cap::TokenBudget::new(1_000)),
+        });
+        let (refused, allowed, outside) = with_subtask(Some(scope), async {
+            (
+                refuse_before_approval("t1", "file_write", None),
+                refuse_before_approval("t2", "file_read", None),
+                current_subtask().is_some(),
+            )
+        })
+        .await;
+        let refused = refused.expect("file_write is refused");
+        assert!(refused.is_error);
+        assert!(refused.content.contains("explore"), "{}", refused.content);
+        assert!(allowed.is_none());
+        assert!(outside);
+        assert!(current_subtask().is_none(), "the scope ends with the run");
     }
 }

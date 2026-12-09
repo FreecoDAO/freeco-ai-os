@@ -1,16 +1,16 @@
 ---
 name: browser-automation
 version: "1.0.0"
-description: Playwright-based browser automation patterns for autonomous web interaction
+description: Browser automation patterns over the Chrome DevTools Protocol, with the owner doing every login and captcha
 author: Freeco
-tags: [browser, automation, playwright, web, scraping]
-tools: [browser_navigate, browser_click, browser_type, browser_screenshot, browser_read_page, browser_close]
+tags: [browser, automation, web, scraping]
+tools: [browser_navigate, browser_click, browser_type, browser_screenshot, browser_read_page, browser_close, browser_scroll, browser_wait, browser_back, browser_run_js]
 runtime: prompt_only
 ---
 
 # Browser Automation Skill
 
-## Playwright CSS Selector Reference
+## CSS Selector Reference
 
 ### Basic Selectors
 | Selector | Description | Example |
@@ -25,7 +25,7 @@ runtime: prompt_only
 | Selector | Use Case |
 |----------|----------|
 | `input[type="email"]` | Email fields |
-| `input[type="password"]` | Password fields |
+| `input[type="password"]` | Password fields. Never type into these: the owner does the login |
 | `input[type="search"]` | Search boxes |
 | `input[name="q"]` | Google/search query |
 | `textarea` | Multi-line text areas |
@@ -70,14 +70,16 @@ runtime: prompt_only
 11. browser_click → "Proceed to Checkout" (only after approval)
 ```
 
-### Account Login
+### Account Login (the owner logs in, not you)
 ```
 1. browser_navigate → login page
-2. browser_type → email/username field
-3. browser_type → password field
-4. browser_click → login/submit button
-5. browser_read_page → verify successful login
+2. browser_read_page → check the domain is the real one
+3. STOP → ask the owner to do the login step themselves (which site, and why)
+4. Wait until the owner says the login is done
+5. browser_read_page → check you are logged in, then continue the task
 ```
+You never ask for, store or type a password, a login code or a card number.
+If the owner pastes credentials in chat, do not use them. Ask them to log in themselves.
 
 ### Form Submission
 ```
@@ -107,8 +109,8 @@ runtime: prompt_only
 |-------|----------|
 | Element not found | Try alternative selector, use visible text, scroll page |
 | Page timeout | Retry navigation, check URL |
-| Login required | Inform user, ask for credentials |
-| CAPTCHA | Cannot solve — inform user |
+| Login, SMS code or MFA required | Ask the owner to do that step, then continue. Never ask for credentials in chat |
+| CAPTCHA | Never try to solve it. Ask the owner to do that step, then continue |
 | Pop-up/modal | Click dismiss/close button first |
 | Cookie consent | Click "Accept" or dismiss banner |
 | Rate limited | Wait 30s, retry |
@@ -116,8 +118,9 @@ runtime: prompt_only
 
 ## Security Checklist
 
-- Verify domain before entering credentials
-- Never store passwords in memory_store
+- Never ask for, store or type passwords, login codes or card numbers
+- Never solve captchas. The owner does logins and captchas
+- Verify the domain before the owner logs in
 - Check for HTTPS before submitting sensitive data
 - Report suspicious redirects to user
 - Never auto-approve financial transactions

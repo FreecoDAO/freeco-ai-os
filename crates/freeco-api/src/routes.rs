@@ -13871,6 +13871,9 @@ pub async fn list_approvals(State(state): State<Arc<AppState>>) -> impl IntoResp
                 "requested_at": a.requested_at,
                 "created_at": a.requested_at,
                 "timeout_secs": a.timeout_secs,
+                // False for calls on the deny list: "Always allow" is not
+                // offered, because it would never be stored.
+                "rememberable": a.remember_prefix.is_some(),
                 "status": "pending"
             })
         })
@@ -13980,6 +13983,8 @@ pub async fn create_approval(
         risk_level: RiskLevel::High,
         requested_at: chrono::Utc::now(),
         timeout_secs: policy.timeout_secs,
+        // External requests are never remembered.
+        remember_prefix: None,
     };
 
     // Spawn the request in the background (it will block until resolved or timed out)
@@ -13994,10 +13999,23 @@ pub async fn create_approval(
     )
 }
 
+/// Body of `POST /api/approvals/{id}/approve`. Optional: no body means
+/// "allow once".
+#[derive(serde::Deserialize, Default)]
+pub struct ApproveBody {
+    /// "Always allow": remember this agent, tool and command prefix.
+    #[serde(default)]
+    pub remember: bool,
+}
+
 /// POST /api/approvals/{id}/approve — Approve a pending request.
+///
+/// With `{"remember": true}` the owner's "Always allow" is stored as a
+/// permission grant, unless the request is on the deny list.
 pub async fn approve_request(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    body: Option<Json<ApproveBody>>,
 ) -> impl IntoResponse {
     let uuid = match uuid::Uuid::parse_str(&id) {
         Ok(u) => u,
@@ -14008,19 +14026,90 @@ pub async fn approve_request(
             );
         }
     };
+    let remember = body.map(|Json(b)| b.remember).unwrap_or(false);
 
-    match state.kernel.approval_manager.resolve(
-        uuid,
-        freeco_types::approval::ApprovalDecision::Approved,
-        Some("api".to_string()),
-    ) {
-        Ok(resp) => (
+    match state.kernel.approve_pending(uuid, remember, "api") {
+        Ok((resp, grant)) => (
             StatusCode::OK,
-            Json(
-                serde_json::json!({"id": id, "status": "approved", "decided_at": resp.decided_at.to_rfc3339()}),
-            ),
+            Json(serde_json::json!({
+                "id": id,
+                "status": "approved",
+                "decided_at": resp.decided_at.to_rfc3339(),
+                // The grant that was stored, or null: not asked to remember,
+                // or the request is on the deny list.
+                "grant": grant,
+            })),
         ),
         Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": e}))),
+    }
+}
+
+/// GET /api/permissions/grants — The owner's remembered "Always allow"
+/// answers, newest first, with agent names for display.
+pub async fn list_permission_grants(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let grants = match state.kernel.memory.grants().list() {
+        Ok(g) => g,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": e.to_string()})),
+            );
+        }
+    };
+    let agents = state.kernel.registry.list();
+    let rows: Vec<serde_json::Value> = grants
+        .into_iter()
+        .map(|g| {
+            let agent_name = agents
+                .iter()
+                .find(|a| a.id.to_string() == g.agent_id || a.name == g.agent_id)
+                .map(|a| a.name.clone())
+                .unwrap_or_else(|| g.agent_id.clone());
+            serde_json::json!({
+                "id": g.id,
+                "agent_id": g.agent_id,
+                "agent_name": agent_name,
+                "tool_name": g.tool_name,
+                "command_prefix": g.command_prefix,
+                "created_at": g.created_at,
+                "created_by": g.created_by,
+            })
+        })
+        .collect();
+    let total = rows.len();
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({"grants": rows, "total": total})),
+    )
+}
+
+/// DELETE /api/permissions/grants/{id} — Revoke a remembered "Always allow".
+/// The next matching call asks again.
+pub async fn revoke_permission_grant(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    match state.kernel.memory.grants().revoke(&id) {
+        Ok(true) => {
+            state.kernel.audit_log.record(
+                "system",
+                freeco_kernel_runtime::audit::AuditAction::ConfigChange,
+                format!("permission grant {id} revoked"),
+                "ok",
+            );
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({"id": id, "status": "revoked"})),
+            )
+        }
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "No grant with this id"})),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        ),
     }
 }
 

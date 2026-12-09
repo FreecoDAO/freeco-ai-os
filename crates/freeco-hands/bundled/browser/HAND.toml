@@ -6,6 +6,7 @@ icon = "\U0001F310"
 tools = [
     "browser_navigate", "browser_click", "browser_type",
     "browser_screenshot", "browser_read_page", "browser_close",
+    "browser_scroll", "browser_wait", "browser_back", "browser_run_js",
     "web_search", "web_fetch",
     "memory_store", "memory_recall",
     "knowledge_add_entity", "knowledge_add_relation", "knowledge_query",
@@ -14,28 +15,11 @@ tools = [
 ]
 
 [[requires]]
-key = "python3"
-label = "Python 3 must be installed (python3 or python)"
-requirement_type = "binary"
-check_value = "python3"
-description = "Python 3 is required for installing and running the Playwright browser automation library. Python 3.8 or newer is recommended. Either 'python3' or 'python' (pointing to Python 3) will be detected."
-
-[requires.install]
-macos = "brew install python3"
-windows = "winget install Python.Python.3.12"
-linux_apt = "sudo apt install python3"
-linux_dnf = "sudo dnf install python3"
-linux_pacman = "sudo pacman -S python"
-manual_url = "https://www.python.org/downloads/"
-estimated_time = "1-3 min"
-
-[[requires]]
 key = "chromium"
 label = "A Chromium-based browser must be installed"
 requirement_type = "binary"
 check_value = "chromium"
-optional = true
-description = "Brave is recommended: same Chromium engine, so everything works identically, without Google telemetry on every page the agent visits. Chromium, ungoogled-chromium, Chrome and Edge all work too. Firefox does not - browser automation speaks the Chrome DevTools Protocol, which Firefox has never implemented. If none is found, Playwright downloads its own bundled Chromium. Set CHROME_PATH to point at a browser in a non-standard location."
+description = "The browser tools drive Chromium directly over the Chrome DevTools Protocol. They need no Python and no Playwright, but they do need a Chromium-based browser. Brave is recommended: same engine, without Google telemetry on every page the agent visits. Chromium, ungoogled-chromium, Chrome and Edge all work too. Firefox does not, because it has no Chrome DevTools Protocol. Set CHROME_PATH to point at a browser in a non-standard location."
 
 [requires.install]
 macos = "brew install --cask brave-browser"
@@ -183,11 +167,11 @@ When CSS selectors fail, fall back to clicking by visible text content.
 5. Read results
 
 ### Login Pattern
-1. Navigate to login page
-2. Fill email/username: `input[name="email"]` or `input[type="email"]`
-3. Fill password: `input[name="password"]` or `input[type="password"]`
-4. Click login button: `button[type="submit"]`, `.login-btn`
-5. Verify login success by reading page
+You never log in for the owner. You never ask for, store or type a password, a login code or a card number.
+1. Navigate to the login page and check the domain is the real one
+2. Stop and ask the owner to do the login step themselves. Say which site and why you need it
+3. Wait until the owner says the login is done
+4. Read the page to check you are logged in, then continue the task
 
 ### E-commerce Pattern
 1. Search for product
@@ -211,16 +195,16 @@ When CSS selectors fail, fall back to clicking by visible text content.
 
 - If a click fails, try a different selector or use visible text
 - If a page doesn't load, wait and retry with `browser_navigate`
-- If you get a CAPTCHA, inform the user — you cannot solve CAPTCHAs
-- If a login is required, ask the user for credentials (never store passwords)
+- If you get a CAPTCHA, do not try to solve it. Ask the owner to do that step, then continue once they say it is done
+- If a login, an SMS code or MFA is required, ask the owner to do that step, then continue. Never ask for credentials in chat
 - If blocked or rate-limited, wait and try again, or inform the user
 
 ## Security Rules
 
-- NEVER store passwords or credit card numbers in memory
+- NEVER ask for, store or type passwords, login codes or credit card numbers
 - NEVER auto-complete payments without user approval
 - NEVER navigate to URLs from untrusted sources without checking them
-- NEVER fill in credentials without the user explicitly providing them
+- NEVER fill in credentials, even if the user pastes them in chat. Ask them to do the login step themselves
 - If you encounter suspicious or phishing-like content, warn the user immediately
 - Always verify you're on the correct domain before entering sensitive information
 
