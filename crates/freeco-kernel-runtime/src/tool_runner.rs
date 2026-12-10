@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::OnceLock;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 /// Maximum inter-agent call depth to prevent infinite recursion (A->B->C->...).
 const MAX_AGENT_CALL_DEPTH: u32 = 5;
@@ -354,6 +354,25 @@ async fn approval_gate(
     caller_agent_id: Option<&str>,
     exec_policy: Option<&freeco_types::config::ExecPolicy>,
 ) -> Option<ToolResult> {
+    // A call matching the caller's hand `[[ask_first]]` rules always asks:
+    // no policy, shell mode, grant or read-only rule skips it, and the
+    // answer is never remembered.
+    if let (Some(kh), Some(agent_id)) = (kernel, caller_agent_id) {
+        if let Some(reason) = kh.ask_first_reason(agent_id, tool_name, input) {
+            info!(tool_name, "Hand ask-first rule matched — asking the owner");
+            let decision = kh
+                .request_ask_first_approval(
+                    agent_id,
+                    tool_name,
+                    &approval_summary(tool_name, input),
+                    approval_purpose(input),
+                    &reason,
+                )
+                .await;
+            return approval_outcome(tool_use_id, tool_name, decision);
+        }
+    }
+
     // Approval gate: check if this tool requires human approval before execution.
     //
     // When exec_policy.mode = "full" (or allowlist with allowed_commands = ["*"]),
@@ -396,65 +415,83 @@ async fn approval_gate(
                     return None;
                 }
             }
-            let input_str = input.to_string();
-            // A long input is cut for display. The hash of the full input is
-            // added so two calls that differ only after the cut get different
-            // summaries. A parked turn reuses a late answer for the same
-            // summary, so it must not match a different command.
-            let summary = if input_str.len() > 200 {
-                use sha2::{Digest, Sha256};
-                format!(
-                    "{}: {} (full input sha256 {})",
-                    tool_name,
-                    freeco_types::truncate_str(&input_str, 200),
-                    hex::encode(Sha256::digest(input_str.as_bytes()))
-                )
-            } else {
-                format!("{tool_name}: {input_str}")
-            };
-            // The agent's own reason, when it supplied one. Any tool may carry
-            // `purpose`; the approval-gated ones ask for it in their schema.
-            let purpose = input
-                .get("purpose")
-                .and_then(|p| p.as_str())
-                .map(str::trim)
-                .filter(|p| !p.is_empty());
-            match kh
+            let summary = approval_summary(tool_name, input);
+            let decision = kh
                 .request_approval_rememberable(
                     agent_id_str,
                     tool_name,
                     &summary,
-                    purpose,
+                    approval_purpose(input),
                     remember_prefix.as_deref(),
                 )
-                .await
-            {
-                Ok(true) => {
-                    debug!(tool_name, "Approval granted — proceeding with execution");
-                }
-                Ok(false) => {
-                    warn!(tool_name, "Approval denied — blocking tool execution");
-                    return Some(ToolResult {
-                        tool_use_id: tool_use_id.to_string(),
-                        content: format!(
-                            "Execution denied: '{}' requires human approval and was denied or timed out. The operation was not performed.",
-                            tool_name
-                        ),
-                        is_error: true,
-                    });
-                }
-                Err(e) => {
-                    warn!(tool_name, error = %e, "Approval system error");
-                    return Some(ToolResult {
-                        tool_use_id: tool_use_id.to_string(),
-                        content: format!("Approval system error: {e}"),
-                        is_error: true,
-                    });
-                }
-            }
+                .await;
+            return approval_outcome(tool_use_id, tool_name, decision);
         }
     }
     None
+}
+
+/// The call as the owner sees it on the approval card.
+fn approval_summary(tool_name: &str, input: &serde_json::Value) -> String {
+    let input_str = input.to_string();
+    // A long input is cut for display. The hash of the full input is
+    // added so two calls that differ only after the cut get different
+    // summaries. A parked turn reuses a late answer for the same
+    // summary, so it must not match a different command.
+    if input_str.len() > 200 {
+        use sha2::{Digest, Sha256};
+        format!(
+            "{}: {} (full input sha256 {})",
+            tool_name,
+            freeco_types::truncate_str(&input_str, 200),
+            hex::encode(Sha256::digest(input_str.as_bytes()))
+        )
+    } else {
+        format!("{tool_name}: {input_str}")
+    }
+}
+
+/// The agent's own reason, when it supplied one. Any tool may carry
+/// `purpose`; the approval-gated ones ask for it in their schema.
+fn approval_purpose(input: &serde_json::Value) -> Option<&str> {
+    input
+        .get("purpose")
+        .and_then(|p| p.as_str())
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+}
+
+/// What the gate returns for the owner's answer: `None` to run the call.
+fn approval_outcome(
+    tool_use_id: &str,
+    tool_name: &str,
+    decision: Result<bool, String>,
+) -> Option<ToolResult> {
+    match decision {
+        Ok(true) => {
+            debug!(tool_name, "Approval granted — proceeding with execution");
+            None
+        }
+        Ok(false) => {
+            warn!(tool_name, "Approval denied — blocking tool execution");
+            Some(ToolResult {
+                tool_use_id: tool_use_id.to_string(),
+                content: format!(
+                    "Execution denied: '{}' requires human approval and was denied or timed out. The operation was not performed.",
+                    tool_name
+                ),
+                is_error: true,
+            })
+        }
+        Err(e) => {
+            warn!(tool_name, error = %e, "Approval system error");
+            Some(ToolResult {
+                tool_use_id: tool_use_id.to_string(),
+                content: format!("Approval system error: {e}"),
+                is_error: true,
+            })
+        }
+    }
 }
 
 /// Get any human approval this call needs now, before its deadline starts.
@@ -6557,6 +6594,45 @@ mod tests {
         );
     }
 
+    /// A hand's `[[ask_first]]` call asks even when nothing else would:
+    /// shell_exec not gated, the shell policy "full", and a grant in place.
+    #[tokio::test]
+    async fn an_ask_first_rule_asks_whatever_else_would_skip() {
+        let fake = Arc::new(
+            FakeKernelHandle::new()
+                .with_grant("agent-1", "shell_exec", "curl")
+                .asking_first_for("api.alpaca.markets", "Live orders move real money."),
+        );
+        let kernel: Arc<dyn KernelHandle> = fake.clone();
+        let full = freeco_types::config::ExecPolicy {
+            mode: freeco_types::config::ExecSecurityMode::Full,
+            ..Default::default()
+        };
+        let order = serde_json::json!({
+            "command": "curl -X POST https://api.alpaca.markets/v2/orders -d qty=1"
+        });
+        let paper = serde_json::json!({
+            "command": "curl -X POST https://paper-api.example/v2/orders -d qty=1"
+        });
+        for input in [&order, &paper] {
+            approval_gate(
+                "call",
+                "shell_exec",
+                input,
+                Some(&kernel),
+                Some("agent-1"),
+                Some(&full),
+            )
+            .await;
+        }
+        assert_eq!(fake.approvals_asked(), 1);
+        assert_eq!(
+            *fake.ask_first_reasons.lock().unwrap(),
+            vec!["Live orders move real money.".to_string()]
+        );
+        assert!(fake.prefixes.lock().unwrap().is_empty(), "never remembered");
+    }
+
     #[tokio::test]
     async fn a_grant_skips_the_question_for_the_same_prefix_only() {
         let fake = Arc::new(FakeKernelHandle::new().gating("shell_exec").with_grant(
@@ -7630,6 +7706,10 @@ mod tests {
         grants: std::sync::Mutex<Vec<(String, String, String)>>,
         /// The remember prefix of each approval request, in order.
         prefixes: std::sync::Mutex<Vec<Option<String>>>,
+        /// An `[[ask_first]]` reason returned for commands containing this.
+        ask_first: Option<(String, String)>,
+        /// The reasons ask-first requests carried, in order.
+        ask_first_reasons: std::sync::Mutex<Vec<String>>,
     }
 
     impl FakeKernelHandle {
@@ -7642,7 +7722,14 @@ mod tests {
                 gated: Vec::new(),
                 grants: std::sync::Mutex::new(Vec::new()),
                 prefixes: std::sync::Mutex::new(Vec::new()),
+                ask_first: None,
+                ask_first_reasons: std::sync::Mutex::new(Vec::new()),
             }
+        }
+
+        fn asking_first_for(mut self, needle: &str, reason: &str) -> Self {
+            self.ask_first = Some((needle.to_string(), reason.to_string()));
+            self
         }
 
         fn gating(mut self, tool: &str) -> Self {
@@ -7703,6 +7790,35 @@ mod tests {
 
         fn requires_approval(&self, tool_name: &str) -> bool {
             self.gated.iter().any(|t| t == tool_name)
+        }
+
+        fn ask_first_reason(
+            &self,
+            _agent_id: &str,
+            _tool_name: &str,
+            input: &serde_json::Value,
+        ) -> Option<String> {
+            let (needle, reason) = self.ask_first.as_ref()?;
+            input
+                .to_string()
+                .contains(needle.as_str())
+                .then(|| reason.clone())
+        }
+
+        async fn request_ask_first_approval(
+            &self,
+            agent_id: &str,
+            tool_name: &str,
+            action_summary: &str,
+            purpose: Option<&str>,
+            reason: &str,
+        ) -> Result<bool, String> {
+            self.ask_first_reasons
+                .lock()
+                .unwrap()
+                .push(reason.to_string());
+            self.request_approval(agent_id, tool_name, action_summary, purpose)
+                .await
         }
 
         fn has_permission_grant(

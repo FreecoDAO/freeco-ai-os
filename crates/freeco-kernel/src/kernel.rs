@@ -10174,6 +10174,75 @@ impl FreecoKernel {
     }
 }
 
+impl FreecoKernel {
+    /// The hand that spawned this agent, from its `hand:<id>` tag.
+    fn hand_of_agent(&self, agent_id: &str) -> Option<String> {
+        let aid = agent_id.parse::<AgentId>().ok()?;
+        let entry = self.registry.get(aid)?;
+        entry
+            .tags
+            .iter()
+            .find_map(|t| t.strip_prefix("hand:"))
+            .map(str::to_string)
+    }
+
+    /// Put one call to the owner and wait for the answer. `ask_first` is the
+    /// reason of a hand's `[[ask_first]]` rule: it is shown as the
+    /// consequence, and the call is marked as not reversible.
+    async fn ask_owner(
+        &self,
+        agent_id: &str,
+        tool_name: &str,
+        action_summary: &str,
+        purpose: Option<&str>,
+        remember_prefix: Option<&str>,
+        ask_first: Option<&str>,
+    ) -> Result<bool, String> {
+        use freeco_types::approval::{ApprovalDecision, ApprovalRequest as TypedRequest};
+
+        let policy = self.approval_manager.policy();
+        let req = TypedRequest {
+            id: uuid::Uuid::new_v4(),
+            agent_id: agent_id.to_string(),
+            tool_name: tool_name.to_string(),
+            // The agent's own words when it gave them, and a UUID restating the
+            // tool name only when it did not. "Agent <uuid> requests to execute
+            // shell_exec" tells the user nothing they cannot already see, and
+            // it was what every request said, because nothing could carry an
+            // explanation this far.
+            description: match purpose {
+                Some(p) => p.chars().take(512).collect(),
+                None => format!("Agent {} requests to execute {}", agent_id, tool_name),
+            },
+            action_summary: action_summary.chars().take(512).collect(),
+            // What the agent is trying to achieve, when it said so. The
+            // per-tool text below is a floor, not the goal: it describes the
+            // mechanism ("run a command on your machine") while the user needs
+            // the purpose ("read your OmniRoute config to find why gpt-5.6
+            // fails"). Only the agent knows the second, so only the agent can
+            // supply it; see APPROVAL_REQUEST_RULE.
+            aim: purpose
+                .map(|p| p.chars().take(512).collect())
+                .unwrap_or_else(|| describe_tool_intent(tool_name)),
+            consequences: ask_first
+                .map(|r| r.chars().take(512).collect())
+                .unwrap_or_else(|| describe_tool_consequences(tool_name)),
+            reversible: if ask_first.is_some() {
+                Some(false)
+            } else {
+                tool_is_reversible(tool_name)
+            },
+            risk_level: crate::approval::ApprovalManager::classify_risk(tool_name),
+            requested_at: chrono::Utc::now(),
+            timeout_secs: policy.timeout_secs,
+            remember_prefix: remember_prefix.map(str::to_string),
+        };
+
+        let decision = self.approval_manager.request_approval(req).await;
+        Ok(decision == ApprovalDecision::Approved)
+    }
+}
+
 #[async_trait]
 impl KernelHandle for FreecoKernel {
     /// Build the gateway lazily, once, over the same database as everything
@@ -11556,55 +11625,67 @@ impl KernelHandle for FreecoKernel {
         purpose: Option<&str>,
         remember_prefix: Option<&str>,
     ) -> Result<bool, String> {
-        use freeco_types::approval::{ApprovalDecision, ApprovalRequest as TypedRequest};
-
         // Hand agents are curated trusted packages — auto-approve tool execution.
         // Check if this agent has a "hand:" tag indicating it was spawned by activate_hand().
-        // Tools that change what every agent can do (skill installs) still ask.
-        let always_ask = freeco_kernel_runtime::tool_runner::ALWAYS_ASK_TOOLS.contains(&tool_name);
-        if let Some(aid) = agent_id.parse::<AgentId>().ok().filter(|_| !always_ask) {
-            if let Some(entry) = self.registry.get(aid) {
-                if entry.tags.iter().any(|t| t.starts_with("hand:")) {
-                    info!(agent_id, tool_name, "Auto-approved for hand agent");
-                    return Ok(true);
-                }
-            }
+        // Tools that change what every agent can do (skill installs) still
+        // ask, and so do the ones whose effect cannot be undone (a message
+        // or mail sent, a file deleted, a push, an agent killed): a hand is
+        // trusted to work, not to act for the owner beyond recall.
+        let always_ask = freeco_kernel_runtime::tool_runner::ALWAYS_ASK_TOOLS.contains(&tool_name)
+            || freeco_kernel_runtime::permission_rules::NEVER_REMEMBER_TOOLS.contains(&tool_name);
+        if !always_ask && self.hand_of_agent(agent_id).is_some() {
+            info!(agent_id, tool_name, "Auto-approved for hand agent");
+            return Ok(true);
         }
+        self.ask_owner(
+            agent_id,
+            tool_name,
+            action_summary,
+            purpose,
+            remember_prefix,
+            None,
+        )
+        .await
+    }
 
-        let policy = self.approval_manager.policy();
-        let req = TypedRequest {
-            id: uuid::Uuid::new_v4(),
-            agent_id: agent_id.to_string(),
-            tool_name: tool_name.to_string(),
-            // The agent's own words when it gave them, and a UUID restating the
-            // tool name only when it did not. "Agent <uuid> requests to execute
-            // shell_exec" tells the user nothing they cannot already see, and
-            // it was what every request said, because nothing could carry an
-            // explanation this far.
-            description: match purpose {
-                Some(p) => p.chars().take(512).collect(),
-                None => format!("Agent {} requests to execute {}", agent_id, tool_name),
-            },
-            action_summary: action_summary.chars().take(512).collect(),
-            // What the agent is trying to achieve, when it said so. The
-            // per-tool text below is a floor, not the goal: it describes the
-            // mechanism ("run a command on your machine") while the user needs
-            // the purpose ("read your OmniRoute config to find why gpt-5.6
-            // fails"). Only the agent knows the second, so only the agent can
-            // supply it; see APPROVAL_REQUEST_RULE.
-            aim: purpose
-                .map(|p| p.chars().take(512).collect())
-                .unwrap_or_else(|| describe_tool_intent(tool_name)),
-            consequences: describe_tool_consequences(tool_name),
-            reversible: tool_is_reversible(tool_name),
-            risk_level: crate::approval::ApprovalManager::classify_risk(tool_name),
-            requested_at: chrono::Utc::now(),
-            timeout_secs: policy.timeout_secs,
-            remember_prefix: remember_prefix.map(str::to_string),
-        };
+    fn ask_first_reason(
+        &self,
+        agent_id: &str,
+        tool_name: &str,
+        input: &serde_json::Value,
+    ) -> Option<String> {
+        let hand_id = self.hand_of_agent(agent_id)?;
+        let rule = self
+            .hand_registry
+            .ask_first_rules(&hand_id)
+            .into_iter()
+            .find(|r| r.matches(tool_name, input))?;
+        let reason = rule.reason.trim();
+        Some(if reason.is_empty() {
+            format!("The {hand_id} hand asks before this call.")
+        } else {
+            reason.to_string()
+        })
+    }
 
-        let decision = self.approval_manager.request_approval(req).await;
-        Ok(decision == ApprovalDecision::Approved)
+    async fn request_ask_first_approval(
+        &self,
+        agent_id: &str,
+        tool_name: &str,
+        action_summary: &str,
+        purpose: Option<&str>,
+        reason: &str,
+    ) -> Result<bool, String> {
+        info!(agent_id, tool_name, "Hand ask-first rule: asking the owner");
+        self.ask_owner(
+            agent_id,
+            tool_name,
+            action_summary,
+            purpose,
+            None,
+            Some(reason),
+        )
+        .await
     }
 
     fn list_a2a_agents(&self) -> Vec<(String, String)> {
@@ -14986,6 +15067,96 @@ system_prompt = "You are a test agent."
         // Revoking it means the next call asks again.
         assert!(kernel.memory.grants().revoke(&grant.id).unwrap());
         assert!(!kernel.has_permission_grant("agent-1", "shell_exec", "git log"));
+
+        kernel.shutdown();
+    }
+
+    /// A hand agent runs without asking, except for calls that cannot be
+    /// undone: those wait for the owner like any other agent's.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hand_agent_still_asks_before_irreversible_tools() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kernel = Arc::new(boot_test_kernel(&tmp, "freeco-kernel-hand-ask"));
+        let manifest = test_manifest("trader-hand", "hand", vec!["hand:trader".to_string()]);
+        let agent = kernel
+            .spawn_agent(manifest)
+            .expect("agent spawns")
+            .to_string();
+
+        // An ordinary tool is still auto-approved for a hand.
+        let read = kernel
+            .request_approval_rememberable(&agent, "file_read", "file_read: a.txt", None, None)
+            .await;
+        assert_eq!(read, Ok(true));
+        assert!(kernel.approval_manager.list_pending().is_empty());
+
+        // channel_send waits for the owner.
+        let k = Arc::clone(&kernel);
+        let a = agent.clone();
+        let waiting = tokio::spawn(async move {
+            k.request_approval_rememberable(&a, "channel_send", "channel_send: hi", None, None)
+                .await
+        });
+        let id = first_pending_approval(&kernel).await;
+        let pending = kernel.approval_manager.list_pending();
+        assert_eq!(pending[0].tool_name, "channel_send");
+        kernel.approve_pending(id, false, "owner").unwrap();
+        assert_eq!(waiting.await.unwrap(), Ok(true));
+
+        kernel.shutdown();
+    }
+
+    /// The trader hand's `[[ask_first]]` rule is resolved from the hand
+    /// registry: a live Alpaca order asks with the rule's reason, a paper
+    /// order and a live read do not.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_trader_hand_asks_before_a_live_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kernel = Arc::new(boot_test_kernel(&tmp, "freeco-kernel-hand-ask-first"));
+        let manifest = test_manifest("trader-hand", "hand", vec!["hand:trader".to_string()]);
+        let agent = kernel
+            .spawn_agent(manifest)
+            .expect("agent spawns")
+            .to_string();
+        let plain = kernel
+            .spawn_agent(test_manifest("plain", "not a hand", vec![]))
+            .expect("agent spawns")
+            .to_string();
+
+        let live = serde_json::json!({
+            "command": "curl -s -X POST https://api.alpaca.markets/v2/orders -d qty=1"
+        });
+        let paper = serde_json::json!({
+            "command": "curl -s -X POST https://paper-api.alpaca.markets/v2/orders -d qty=1"
+        });
+        let read = serde_json::json!({
+            "command": "curl -s https://api.alpaca.markets/v2/account"
+        });
+        let reason = kernel
+            .ask_first_reason(&agent, "shell_exec", &live)
+            .expect("a live order matches the trader's rule");
+        assert!(reason.contains("real money"), "{reason}");
+        assert_eq!(kernel.ask_first_reason(&agent, "shell_exec", &paper), None);
+        assert_eq!(kernel.ask_first_reason(&agent, "shell_exec", &read), None);
+        // Rules belong to the hand: another agent is not matched by them.
+        assert_eq!(kernel.ask_first_reason(&plain, "shell_exec", &live), None);
+
+        // The question reaches the owner although the caller is a hand,
+        // with the rule's reason on the card and no "Always allow".
+        let k = Arc::clone(&kernel);
+        let a = agent.clone();
+        let r = reason.clone();
+        let waiting = tokio::spawn(async move {
+            k.request_ask_first_approval(&a, "shell_exec", "shell_exec: curl", None, &r)
+                .await
+        });
+        let id = first_pending_approval(&kernel).await;
+        let pending = kernel.approval_manager.list_pending();
+        assert_eq!(pending[0].consequences, reason);
+        assert_eq!(pending[0].reversible, Some(false));
+        assert_eq!(pending[0].remember_prefix, None);
+        kernel.approve_pending(id, false, "owner").unwrap();
+        assert_eq!(waiting.await.unwrap(), Ok(true));
 
         kernel.shutdown();
     }

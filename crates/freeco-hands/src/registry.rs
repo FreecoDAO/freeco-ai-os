@@ -367,6 +367,15 @@ impl HandRegistry {
         self.definitions.get(hand_id).map(|r| r.value().clone())
     }
 
+    /// The `[[ask_first]]` rules of a hand, without cloning the rest of its
+    /// definition. Empty for an unknown hand.
+    pub fn ask_first_rules(&self, hand_id: &str) -> Vec<crate::AskFirstRule> {
+        self.definitions
+            .get(hand_id)
+            .map(|r| r.value().ask_first.clone())
+            .unwrap_or_default()
+    }
+
     /// Activate a hand — creates an instance (agent spawning is done by kernel).
     ///
     /// `instance_name` is an optional user-supplied label. When set, multiple
