@@ -11,18 +11,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Security: hand agents no longer skip the owner's approval for calls that
   cannot be undone. `channel_send`, `email_send`, `file_delete`, `git_push`
-  and `agent_kill` now go through the normal approval request for hands as
-  for any other agent, and are never remembered. Other tools stay
-  automatic for hands.
+  and `agent_kill` now always ask the owner when a hand calls them, even
+  when the approval policy's require list leaves them out, and are never
+  remembered. Other tools stay automatic for hands. No bundled hand lists
+  any of these five tools.
 - Security: a hand can declare calls that must wait for the owner in
   `HAND.toml` with `[[ask_first]]` (`tool`, `host`, `writes_only`,
   `reason`). A matching call always shows an approval card with the reason,
   whatever the approval policy, the shell policy or an earlier "Always
   allow" says. Commands that cannot be read reliably and name the host count
-  as writes. The Trading Hand uses it: a live Alpaca order, change, cancel or
+  as writes, and so do `curl` without a leading `-q`, `wget` without
+  `--no-config` and HTTPie (each may load a config file that adds a body),
+  leading `NAME=value` assignments, and any other program. Percent-encoded
+  and full-width spellings of the host still match. A shell rule also covers
+  `process_start`, `sandbox_exec` and `process_write`. The Trading Hand uses it: a live Alpaca order, change, cancel or
   close (`api.alpaca.markets`, any non-GET method or body) now waits for the
   owner, where before only the prompt asked the agent to wait. Paper trading,
-  market data and live reads stay automatic.
+  market data and live reads (`curl -q`) stay automatic.
 
 ## [1.0.0] - 2026-12-09
 

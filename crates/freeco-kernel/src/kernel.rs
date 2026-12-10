@@ -11655,6 +11655,14 @@ impl KernelHandle for FreecoKernel {
         input: &serde_json::Value,
     ) -> Option<String> {
         let hand_id = self.hand_of_agent(agent_id)?;
+        // A call that cannot be undone always asks for a hand. The approval
+        // gate only reaches `request_approval_rememberable` for tools in the
+        // policy's require list (by default not email_send, file_delete,
+        // git_push or agent_kill, and none at all with auto_approve), so the
+        // check above in that function alone would never run for them.
+        if freeco_kernel_runtime::permission_rules::NEVER_REMEMBER_TOOLS.contains(&tool_name) {
+            return Some(describe_tool_consequences(tool_name));
+        }
         let rule = self
             .hand_registry
             .ask_first_rules(&hand_id)
@@ -15103,6 +15111,17 @@ system_prompt = "You are a test agent."
         kernel.approve_pending(id, false, "owner").unwrap();
         assert_eq!(waiting.await.unwrap(), Ok(true));
 
+        // The approval gate asks for these through the ask-first path, so a
+        // hand asks for them even when the policy's require list omits them.
+        let input = serde_json::json!({});
+        for tool in freeco_kernel_runtime::permission_rules::NEVER_REMEMBER_TOOLS {
+            assert!(
+                kernel.ask_first_reason(&agent, tool, &input).is_some(),
+                "{tool} must always ask for a hand"
+            );
+        }
+        assert_eq!(kernel.ask_first_reason(&agent, "file_read", &input), None);
+
         kernel.shutdown();
     }
 
@@ -15130,7 +15149,7 @@ system_prompt = "You are a test agent."
             "command": "curl -s -X POST https://paper-api.alpaca.markets/v2/orders -d qty=1"
         });
         let read = serde_json::json!({
-            "command": "curl -s https://api.alpaca.markets/v2/account"
+            "command": "curl -q -s https://api.alpaca.markets/v2/account"
         });
         let reason = kernel
             .ask_first_reason(&agent, "shell_exec", &live)

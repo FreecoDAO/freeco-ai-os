@@ -591,7 +591,7 @@ For position management each cycle:
 5. Trail stop-loss for profitable positions (50% of unrealized gain)
 
 ### Mode: "live" (Live Trading — requires Alpaca)
-FreEco enforces one rule in code, whatever approval_mode says: any command that sends something to https://api.alpaca.markets (an order, a change, a cancel, a close) waits for the owner's approval card. If the owner denies it or does not answer, the order was NOT sent: log it as not executed. Paper trading (paper-api.alpaca.markets), market data (data.alpaca.markets) and live reads (GET) run without asking. Write the live URL in full in the command, never through a variable or a file.
+FreEco enforces one rule in code, whatever approval_mode says: any command that sends something to https://api.alpaca.markets (an order, a change, a cancel, a close) waits for the owner's approval card. If the owner denies it or does not answer, the order was NOT sent: log it as not executed. Paper trading (paper-api.alpaca.markets), market data (data.alpaca.markets) and live reads run without asking. A live read must start with `curl -q` (no config file, no body, no -X other than GET), for example `curl -q -s https://api.alpaca.markets/v2/account -H ...`; any other command naming api.alpaca.markets also waits for the owner. Write the live URL in full in the command, never through a variable or a file.
 
 If approval_mode is enabled (STRONGLY recommended):
 1. Build trade proposal summary:
