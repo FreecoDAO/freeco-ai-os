@@ -1052,6 +1052,9 @@ Open:
 
 ## Unreleased
 
+- ✅ The container image runs on plain Debian with security updates, so the release scan passes; `lettre` 0.11.26 clears five new advisories (#74).
+- ✅ Hands ask the owner before calls that cannot be undone (`channel_send`, `email_send`, `file_delete`, `git_push`, `agent_kill`), and a hand's `[[ask_first]]` rules make chosen calls always ask; the Trading Hand waits for approval before any live Alpaca order (#75).
+
 ## Planned — containers, users, local and cloud
 
 The sequence matters more than the items. Phase 1 is a gate: every later phase

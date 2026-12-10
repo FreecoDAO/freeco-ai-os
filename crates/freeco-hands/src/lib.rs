@@ -7,8 +7,12 @@
 /// Running the containers that back service hands.
 pub mod container;
 
+/// Calls a hand must ask the owner about first (`[[ask_first]]`).
+pub mod ask_first;
 pub mod bundled;
 pub mod registry;
+
+pub use ask_first::AskFirstRule;
 
 use chrono::{DateTime, Utc};
 use freeco_types::agent::AgentId;
@@ -553,6 +557,10 @@ pub struct HandDefinition {
         deserialize_with = "freeco_types::serde_compat::exec_policy_lenient"
     )]
     pub exec_policy: Option<freeco_types::config::ExecPolicy>,
+    /// Calls that wait for the owner's yes although the hand otherwise runs
+    /// without asking (`[[ask_first]]`, see [`AskFirstRule`]).
+    #[serde(default)]
+    pub ask_first: Vec<AskFirstRule>,
     /// Requirements that must be satisfied before activation.
     #[serde(default)]
     pub requires: Vec<HandRequirement>,

@@ -185,7 +185,7 @@ env_var = "ALPACA_SECRET_KEY"
 [[settings]]
 key = "approval_mode"
 label = "Approval Mode"
-description = "Require explicit user approval before executing any live trade — STRONGLY recommended"
+description = "Publish a trade proposal and wait for your reply before any live trade — STRONGLY recommended. Whatever this says, FreEco itself asks you on an approval card before any live order, cancel or close reaches Alpaca."
 setting_type = "toggle"
 default = "true"
 
@@ -301,7 +301,7 @@ Every step is a shell_exec of a tool in SKILL.md Section 12. Each tool reads wha
 9. **Ticket**: `ticket.py show`, then execute by Trading Mode:
    - **analysis**: write the ticket to `shadow_trades.json`. No order.
    - **paper**: simulate the fill against `portfolio.json` as in Phase 6, then record it with `ticket.py fill` so the toolkit's daily limits count it.
-   - **live**: ALWAYS require approval for toolkit orders, whatever Approval Mode says. event_publish the ticket text as the trade proposal, STOP and wait. Record the user's reply word for word with `ticket.py approve --index N --reply "<reply>"` (or `decline`). Only after an approval, POST the ticket's `order` JSON unchanged to Alpaca's orders endpoint, then `ticket.py result` and `ticket.py fill`.
+   - **live**: ALWAYS require approval for toolkit orders, whatever Approval Mode says. event_publish the ticket text as the trade proposal, STOP and wait. Record the user's reply word for word with `ticket.py approve --index N --reply "<reply>"` (or `decline`). Only after an approval, POST the ticket's `order` JSON unchanged to Alpaca's orders endpoint (FreEco then shows the owner its own approval card before the POST runs), then `ticket.py result` and `ticket.py fill`.
 10. **Alerts**: `alerts.py add --from-plan`, then `alerts.py check` every scan cycle. event_publish each alert that rings.
 11. **Flat by close**: at Flat-By Time, run `ticket.py flatten --symbol <TICKER>` for every open day trade and execute the sell the same way as step 9 (exits are never blocked by daily limits). In live mode, if the user has not replied, event_publish the flatten ticket again every cycle until the position is closed.
 12. Continue with Phase 7. Log every toolkit trade in `trade_journal.json` with the Time Machine odds and the risk verdict.
@@ -591,6 +591,8 @@ For position management each cycle:
 5. Trail stop-loss for profitable positions (50% of unrealized gain)
 
 ### Mode: "live" (Live Trading — requires Alpaca)
+FreEco enforces one rule in code, whatever approval_mode says: any command that sends something to https://api.alpaca.markets (an order, a change, a cancel, a close) waits for the owner's approval card. If the owner denies it or does not answer, the order was NOT sent: log it as not executed. Paper trading (paper-api.alpaca.markets), market data (data.alpaca.markets) and live reads run without asking. A live read must start with `curl -q` (no config file, no body, no -X other than GET), for example `curl -q -s https://api.alpaca.markets/v2/account -H ...`; any other command naming api.alpaca.markets also waits for the owner. Write the live URL in full in the command, never through a variable or a file.
+
 If approval_mode is enabled (STRONGLY recommended):
 1. Build trade proposal summary:
    ```
@@ -618,7 +620,7 @@ If approval_mode is enabled (STRONGLY recommended):
 5. On rejection: log rejection, do not trade
 
 If approval_mode is disabled:
-1. Execute trade directly via Alpaca API using shell_exec with curl:
+1. Execute trade via Alpaca API using shell_exec with curl (FreEco still asks the owner before the POST runs):
    - POST to Alpaca orders endpoint
    - Set stop_loss order simultaneously
    - Verify order fill
@@ -813,6 +815,21 @@ format = "percentage"
 label = "Last Scan"
 memory_key = "trader_hand_last_scan"
 format = "text"
+
+# Live orders need the owner's yes, enforced by the kernel rather than this
+# prompt: a shell command that sends to the live Alpaca API (a non-GET method
+# or a body) waits for an approval card. Paper and market data stay automatic.
+[[ask_first]]
+tool = "shell_exec"
+host = "api.alpaca.markets"
+writes_only = true
+reason = "Live orders on your Alpaca account move real money."
+
+[[ask_first]]
+tool = "web_fetch"
+host = "api.alpaca.markets"
+writes_only = true
+reason = "Live orders on your Alpaca account move real money."
 
 # Shell policy for this hand's agent. A hand that lists shell_exec without
 # [exec_policy] gets shell denied. This one needs "full": its Alpaca curl
