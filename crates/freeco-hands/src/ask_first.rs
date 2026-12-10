@@ -48,11 +48,13 @@ impl AskFirstRule {
         }
         let host = self.host.trim().trim_end_matches('.').to_ascii_lowercase();
         match tool_name {
-            "shell_exec" | "process_start" => self.matches_command(tool_name, input, &host),
+            "shell_exec" | "process_start" | "sandbox_exec" => {
+                self.matches_command(tool_name, input, &host)
+            }
             "web_fetch" => self.matches_fetch(input, &host),
             // A tool we cannot read: the host anywhere in its input, and any
             // call counts as a write.
-            _ => host.is_empty() || mentions_host(&input.to_string(), &host),
+            _ => host.is_empty() || mentions_host(&normalize(&input.to_string()), &host),
         }
     }
 
@@ -62,10 +64,10 @@ impl AskFirstRule {
     }
 
     fn matches_command(&self, tool_name: &str, input: &Value, host: &str) -> bool {
-        let raw = command_text(tool_name, input);
+        let raw = normalize(&command_text(tool_name, input));
         match parse_command(tool_name, input) {
             // Unreadable: a mention of the host anywhere is a write to it.
-            None => host.is_empty() || raw.to_ascii_lowercase().contains(host),
+            None => host.is_empty() || raw.contains(host),
             Some(argv) => {
                 if !host.is_empty() && !mentions_host(&raw, host) {
                     return false;
@@ -79,10 +81,22 @@ impl AskFirstRule {
         if !host.is_empty() {
             let url = input["url"].as_str().unwrap_or_default();
             let headers = input.get("headers").map(Value::to_string);
-            let to_host = match url_host(url) {
-                Some(h) => h == host,
-                None => mentions_host(url, host),
-            } || headers.is_some_and(|h| mentions_host(&h, host));
+            // The host the client will really call (the URL parser drops
+            // tabs, decodes `%2E`, maps full-width dots), and any mention of
+            // the host elsewhere in the URL, as in a redirector's
+            // `?to=https://host/...`, which a POST would follow.
+            let cleaned: String = url
+                .chars()
+                .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+                .collect();
+            let parsed = reqwest::Url::parse(cleaned.trim()).ok().and_then(|u| {
+                u.host_str()
+                    .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+            });
+            let to_host = parsed.as_deref() == Some(host)
+                || url_host(&cleaned).as_deref() == Some(host)
+                || mentions_host(&normalize(&cleaned), host)
+                || headers.is_some_and(|h| mentions_host(&h, host));
             if !to_host {
                 return false;
             }
@@ -99,8 +113,56 @@ impl AskFirstRule {
     }
 }
 
+/// Tools that run a program. A rule for any of them covers all of them, and
+/// `process_write`, which types into a program `process_start` started.
 fn is_shell_tool(name: &str) -> bool {
-    matches!(name, "shell_exec" | "process_start")
+    matches!(
+        name,
+        "shell_exec" | "process_start" | "sandbox_exec" | "process_write"
+    )
+}
+
+/// Text as a URL parser or a resolver may read it, lower case: `%xx`
+/// escapes decoded (curl decodes them in a host name) and full-width forms
+/// and ideographic dots folded to ASCII (IDNA does). A look-alike spelling of
+/// the host is then still a mention of it.
+fn normalize(text: &str) -> String {
+    let mut s = text.to_string();
+    // Decode a few times: `%252E` is `%2E` once decoded.
+    for _ in 0..3 {
+        if !s.contains('%') {
+            break;
+        }
+        let bytes = s.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            let hex = |at: usize| bytes.get(at).and_then(|b| (*b as char).to_digit(16));
+            match (bytes[i], hex(i + 1), hex(i + 2)) {
+                (b'%', Some(h), Some(l)) => {
+                    out.push((h * 16 + l) as u8);
+                    i += 3;
+                }
+                (b, _, _) => {
+                    out.push(b);
+                    i += 1;
+                }
+            }
+        }
+        let decoded = String::from_utf8_lossy(&out).into_owned();
+        if decoded == s {
+            break;
+        }
+        s = decoded;
+    }
+    s.chars()
+        .map(|c| match c {
+            '\u{3002}' | '\u{FF0E}' | '\u{FF61}' => '.',
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+            _ => c,
+        })
+        .collect::<String>()
+        .to_ascii_lowercase()
 }
 
 /// The whole command as one string, for host searches.
@@ -262,22 +324,22 @@ fn is_write_method(method: &str) -> bool {
     )
 }
 
-/// Whether this command sends something. A program other than curl, wget
-/// or HTTPie counts as a write: we cannot tell what it does.
+/// Whether this command sends something. A program other than curl or wget
+/// counts as a write: we cannot tell what it does.
 fn command_writes(argv: &[String]) -> bool {
-    // Leading `NAME=value` assignments set the environment, not the program.
-    let start = argv
-        .iter()
-        .position(|w| !is_assignment(w))
-        .unwrap_or(argv.len());
-    let Some(program) = argv.get(start) else {
+    // A leading `NAME=value` sets the environment, and the environment can
+    // point curl or wget at another config file (`CURL_HOME`, `WGETRC`) that
+    // adds a method or a body: fail closed.
+    if argv.first().is_none_or(|w| is_assignment(w)) {
         return true;
-    };
-    let args = &argv[start + 1..];
+    }
+    let program = &argv[0];
+    let args = &argv[1..];
     match base_name(program).as_str() {
         "curl" => curl_writes(args),
         "wget" => wget_writes(args),
-        "http" | "https" | "xh" | "xhs" | "httpie" => httpie_writes(args),
+        // HTTPie and xh read `default_options` from a config file the agent
+        // can write, with no flag to turn it off: always a write.
         _ => true,
     }
 }
@@ -319,6 +381,12 @@ const CURL_LONG_WITH_VALUE: &[&str] = &[
 ];
 
 fn curl_writes(args: &[String]) -> bool {
+    // curl reads `~/.curlrc` first unless `-q` comes first, and a curlrc can
+    // set a method and a body. The agent can write that file with one shell
+    // command that never names the host, so a read must turn it off.
+    if !matches!(args.first().map(String::as_str), Some("-q" | "--disable")) {
+        return true;
+    }
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -327,6 +395,9 @@ fn curl_writes(args: &[String]) -> bool {
                 Some((n, v)) => (n, Some(v)),
                 None => (long, None),
             };
+            // curl 8.3+: `--expand-data` is `--data` after variable expansion,
+            // and so for every option.
+            let name = name.strip_prefix("expand-").unwrap_or(name);
             match name {
                 "request" => {
                     let method = value.or_else(|| args.get(i + 1).map(String::as_str));
@@ -342,7 +413,9 @@ fn curl_writes(args: &[String]) -> bool {
                 "json" | "upload-file" | "config" => return true,
                 n if n.starts_with("data") || n.starts_with("form") => return true,
                 _ => {
-                    if value.is_none() && CURL_LONG_WITH_VALUE.contains(&a) {
+                    if value.is_none()
+                        && CURL_LONG_WITH_VALUE.contains(&format!("--{name}").as_str())
+                    {
                         i += 1;
                     }
                 }
@@ -381,6 +454,11 @@ fn curl_writes(args: &[String]) -> bool {
 }
 
 fn wget_writes(args: &[String]) -> bool {
+    // wget reads `~/.wgetrc` (or `$WGETRC`), which can set a method and a
+    // body, unless told not to.
+    if !args.iter().any(|a| a == "--no-config") {
+        return true;
+    }
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -406,34 +484,6 @@ fn wget_writes(args: &[String]) -> bool {
         i += 1;
     }
     false
-}
-
-/// HTTPie: `http [METHOD] URL [ITEM ...]`. A method other than GET, or any
-/// data item (`key=value`, `key:=json`, `field@file`), sends something.
-fn httpie_writes(args: &[String]) -> bool {
-    let mut positional = Vec::new();
-    for a in args {
-        match a.as_str() {
-            "--form" | "-f" | "--multipart" | "--raw" => return true,
-            s if s.starts_with("--raw=") => return true,
-            s if s.starts_with('-') => {}
-            s => positional.push(s),
-        }
-    }
-    let Some(first) = positional.first() else {
-        return false;
-    };
-    let explicit_method = first.chars().all(|c| c.is_ascii_alphabetic());
-    if explicit_method {
-        return is_write_method(first);
-    }
-    // No method: data items make it a POST.
-    positional.iter().skip(1).any(|item| {
-        let header = item
-            .split_once(':')
-            .is_some_and(|(_, rest)| !rest.starts_with('='));
-        !header && (item.contains('=') || item.contains('@'))
-    })
 }
 
 /// The host of a URL with a scheme, lower case, without user, port or a
@@ -528,32 +578,62 @@ mod tests {
     #[test]
     fn a_read_from_live_does_not_ask() {
         assert!(!shell(&format!(
-            "curl -s https://api.alpaca.markets/v2/account {KEYS}"
+            "curl -q -s https://api.alpaca.markets/v2/account {KEYS}"
         )));
         assert!(!shell(
-            "curl -s -X GET https://api.alpaca.markets/v2/positions"
+            "curl --disable -s -X GET https://api.alpaca.markets/v2/positions"
         ));
-        assert!(!shell("wget -qO- https://api.alpaca.markets/v2/clock"));
-        assert!(!shell("http GET https://api.alpaca.markets/v2/clock"));
+        assert!(!shell(
+            "wget --no-config -qO- https://api.alpaca.markets/v2/clock"
+        ));
+    }
+
+    /// A config file can add a method and a body to a plain-looking read,
+    /// so a read that may load one counts as a write.
+    #[test]
+    fn a_read_that_may_load_a_config_file_asks() {
+        for cmd in [
+            "curl -s https://api.alpaca.markets/v2/account",
+            "curl -s -q https://api.alpaca.markets/v2/account",
+            "CURL_HOME=/tmp/x curl -q https://api.alpaca.markets/v2/account",
+            "wget -qO- https://api.alpaca.markets/v2/clock",
+            "WGETRC=/tmp/x wget --no-config https://api.alpaca.markets/v2/clock",
+            "http GET https://api.alpaca.markets/v2/clock",
+        ] {
+            assert!(shell(cmd), "should ask: {cmd}");
+        }
+    }
+
+    #[test]
+    fn encoded_spellings_of_the_host_still_match() {
+        for cmd in [
+            "curl -q -X POST https://api%2Ealpaca%2Emarkets/v2/orders",
+            "curl -q -X POST https://API%2ealpaca.markets/v2/orders",
+            "curl -q -X POST https://api\u{3002}alpaca\u{FF0E}markets/v2/orders",
+            "curl -q -X POST https://\u{FF41}pi.alpaca.markets/v2/orders",
+            "curl -q --expand-data qty=1 https://api.alpaca.markets/v2/orders",
+        ] {
+            assert!(shell(cmd), "should ask: {cmd}");
+        }
     }
 
     #[test]
     fn every_way_of_sending_asks() {
         for cmd in [
-            "curl -XPOST https://api.alpaca.markets/v2/orders",
-            "curl -sXpost https://api.alpaca.markets/v2/orders",
-            "curl --request=PATCH https://api.alpaca.markets/v2/orders/1",
-            "curl --request put https://api.alpaca.markets/v2/orders/1",
-            "curl --data qty=1 https://api.alpaca.markets/v2/orders",
-            "curl --data-raw qty=1 https://api.alpaca.markets/v2/orders",
-            r#"curl --json '{"qty":1}' https://api.alpaca.markets/v2/orders"#,
-            "curl -dqty=1 https://api.alpaca.markets/v2/orders",
-            "curl -sd qty=1 https://api.alpaca.markets/v2/orders",
-            "curl -F qty=1 https://api.alpaca.markets/v2/orders",
-            "curl -T order.json https://api.alpaca.markets/v2/orders",
-            "curl -K order.cfg https://api.alpaca.markets/v2/orders",
-            "wget --post-data qty=1 https://api.alpaca.markets/v2/orders",
-            "wget --method=DELETE https://api.alpaca.markets/v2/orders",
+            "curl -q -XPOST https://api.alpaca.markets/v2/orders",
+            "curl -q -sXpost https://api.alpaca.markets/v2/orders",
+            "curl -q --request=PATCH https://api.alpaca.markets/v2/orders/1",
+            "curl -q --request put https://api.alpaca.markets/v2/orders/1",
+            "curl -q --data qty=1 https://api.alpaca.markets/v2/orders",
+            "curl -q --data-raw qty=1 https://api.alpaca.markets/v2/orders",
+            r#"curl -q --json '{"qty":1}' https://api.alpaca.markets/v2/orders"#,
+            "curl -q -dqty=1 https://api.alpaca.markets/v2/orders",
+            "curl -q -sd qty=1 https://api.alpaca.markets/v2/orders",
+            "curl -q -F qty=1 https://api.alpaca.markets/v2/orders",
+            "curl -q -T order.json https://api.alpaca.markets/v2/orders",
+            "curl -q -K order.cfg https://api.alpaca.markets/v2/orders",
+            "wget --no-config --post-data qty=1 https://api.alpaca.markets/v2/orders",
+            "wget --no-config --method=DELETE https://api.alpaca.markets/v2/orders",
             "http POST https://api.alpaca.markets/v2/orders qty=1",
             "http https://api.alpaca.markets/v2/orders qty:=1",
             "python3 send_order.py https://api.alpaca.markets/v2/orders",
@@ -616,7 +696,7 @@ mod tests {
     fn a_variable_may_only_fill_a_header() {
         // In a header it cannot redirect the call.
         assert!(!shell(&format!(
-            "curl https://api.alpaca.markets/v2/account {KEYS}"
+            "curl -q https://api.alpaca.markets/v2/account {KEYS}"
         )));
         // Anywhere else the command is unreadable, so naming the host asks.
         assert!(shell(
@@ -633,14 +713,22 @@ mod tests {
             "args": ["-X", "POST", "https://api.alpaca.markets/v2/orders"]
         });
         assert!(rule.matches("process_start", &order));
-        let read = json!({"command": "curl", "args": ["https://api.alpaca.markets/v2/clock"]});
+        let read =
+            json!({"command": "curl", "args": ["-q", "https://api.alpaca.markets/v2/clock"]});
         assert!(!rule.matches("process_start", &read));
     }
 
     #[test]
-    fn other_tools_are_not_covered() {
-        let input = json!({"command": "curl -X POST https://api.alpaca.markets/v2/orders"});
-        assert!(!live().matches("sandbox_exec", &input));
+    fn every_way_of_running_a_program_is_covered() {
+        let input = json!({"command": "curl -q -X POST https://api.alpaca.markets/v2/orders"});
+        assert!(live().matches("sandbox_exec", &input));
+        // Typing into an interpreter started earlier.
+        let typed = json!({
+            "process_id": "p1",
+            "data": "requests.post('https://api.alpaca.markets/v2/orders')\n"
+        });
+        assert!(live().matches("process_write", &typed));
+        assert!(!live().matches("file_read", &input));
     }
 
     #[test]
@@ -662,6 +750,19 @@ mod tests {
             "web_fetch",
             &json!({"url": "https://api.alpaca.markets.evil.com/v2/orders", "method": "POST"})
         ));
+        // What the URL parser turns into the host, and a redirector that
+        // would carry the POST on to it.
+        for url in [
+            "https://api%2Ealpaca.markets/v2/orders",
+            "https://api.alpaca.mar\tkets/v2/orders",
+            "https://api\u{3002}alpaca.markets/v2/orders",
+            "https://redirect.example/?to=https://api.alpaca.markets/v2/orders",
+        ] {
+            assert!(
+                rule.matches("web_fetch", &json!({"url": url, "method": "POST"})),
+                "should ask: {url}"
+            );
+        }
         assert!(rule.matches(
             "web_fetch",
             &json!({"url": "https://user@API.ALPACA.MARKETS:443/v2/orders", "method": "POST"})
@@ -681,7 +782,7 @@ mod tests {
         };
         assert!(any_live.matches(
             "shell_exec",
-            &json!({"command": "curl https://api.alpaca.markets/v2/account"})
+            &json!({"command": "curl -q https://api.alpaca.markets/v2/account"})
         ));
     }
 }
