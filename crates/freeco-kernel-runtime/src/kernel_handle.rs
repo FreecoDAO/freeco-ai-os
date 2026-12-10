@@ -402,6 +402,37 @@ pub trait KernelHandle: Send + Sync {
         false
     }
 
+    /// The reason to show when this call matches one of the caller's
+    /// `[[ask_first]]` rules (declared by the hand that spawned it), or `None`.
+    /// A matching call is always put to the owner: no approval policy, shell
+    /// policy, grant or hand auto-approval skips it. Default: no rules.
+    fn ask_first_reason(
+        &self,
+        agent_id: &str,
+        tool_name: &str,
+        input: &serde_json::Value,
+    ) -> Option<String> {
+        let _ = (agent_id, tool_name, input);
+        None
+    }
+
+    /// Ask the owner about a call that matched an `[[ask_first]]` rule.
+    /// Unlike [`request_approval`](Self::request_approval) it is never
+    /// auto-approved for hand agents and never remembered. `reason` is the
+    /// rule's text for the approval card.
+    async fn request_ask_first_approval(
+        &self,
+        agent_id: &str,
+        tool_name: &str,
+        action_summary: &str,
+        purpose: Option<&str>,
+        reason: &str,
+    ) -> Result<bool, String> {
+        let _ = reason;
+        self.request_approval(agent_id, tool_name, action_summary, purpose)
+            .await
+    }
+
     /// Scan the skills in a GitHub repository without installing anything.
     /// Returns the pinned commit plus a security report per skill.
     async fn skill_github_preview(&self, source: &str) -> Result<serde_json::Value, String> {

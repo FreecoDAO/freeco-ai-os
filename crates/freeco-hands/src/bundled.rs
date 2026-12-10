@@ -306,6 +306,37 @@ mod tests {
                 "trader hand is missing the day-trader toolkit setting '{key}'"
             );
         }
+
+        // Live orders wait for the owner in code; paper and data do not.
+        let shell = def
+            .ask_first
+            .iter()
+            .find(|r| r.tool == "shell_exec")
+            .expect("trader declares an ask_first rule for shell_exec");
+        assert_eq!(shell.host, "api.alpaca.markets");
+        assert!(shell.writes_only);
+        assert!(!shell.reason.is_empty());
+        assert!(def.ask_first.iter().any(|r| r.tool == "web_fetch"));
+        let order = |url: &str| serde_json::json!({ "command": format!("curl -s -X POST {url}/v2/orders -d qty=1") });
+        assert!(def
+            .ask_first
+            .iter()
+            .any(|r| r.matches("shell_exec", &order("https://api.alpaca.markets"))));
+        assert!(!def
+            .ask_first
+            .iter()
+            .any(|r| r.matches("shell_exec", &order("https://paper-api.alpaca.markets"))));
+    }
+
+    /// Hands without `[[ask_first]]` parse with no rules.
+    #[test]
+    fn ask_first_defaults_to_no_rules() {
+        let (id, toml_content, skill_content) = bundled_hands()
+            .into_iter()
+            .find(|(id, _, _)| *id == "clip")
+            .unwrap();
+        let def = parse_bundled(id, toml_content, skill_content).unwrap();
+        assert!(def.ask_first.is_empty());
     }
 
     /// The trader hand installs FreecoDAO/day-trader-skill at a pinned commit,

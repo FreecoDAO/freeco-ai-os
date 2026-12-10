@@ -448,6 +448,10 @@ BASE_URL="https://paper-api.alpaca.markets"
 
 # Live trading (only after paper validation)
 # BASE_URL="https://api.alpaca.markets"
+# FreEco asks the owner before any live command that sends something
+# (POST/PATCH/DELETE or a body): the trader's [[ask_first]] rule. Write the
+# live URL in full in the command so the rule can see it. A live read runs
+# without asking only as `curl -q ...` (-q first, so no ~/.curlrc is read).
 
 # Data API (same for both paper and live)
 DATA_URL="https://data.alpaca.markets"
