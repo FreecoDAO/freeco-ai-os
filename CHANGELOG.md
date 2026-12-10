@@ -29,6 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   close (`api.alpaca.markets`, any non-GET method or body) now waits for the
   owner, where before only the prompt asked the agent to wait. Paper trading,
   market data and live reads (`curl -q`) stay automatic.
+- The container image is built on plain Debian (`debian:bookworm-slim`,
+  pinned by digest) instead of the Rust image, and installs Debian security
+  updates. The v1.0.0 release scan stopped on 478 HIGH/CRITICAL findings,
+  all in Debian packages: about 400 in the kernel headers the Rust image
+  carried, the rest fixed by newer Debian packages. The image no longer has
+  `cargo`, `rustc` or a C compiler; Python, Node and npm stay.
 
 ## [1.0.0] - 2026-12-09
 
