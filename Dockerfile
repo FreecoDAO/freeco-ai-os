@@ -25,8 +25,13 @@ ENV CARGO_PROFILE_RELEASE_LTO=${LTO} \
     FREECO_BUILD_DATE=${FREECO_BUILD_DATE}
 RUN cargo build --release --bin freeco-ai
 
-FROM rust:1-slim-bookworm@sha256:2775a09d208ff0d7c1f50490c45b62db929e87ba1dcbc3f2132ac71a704bcdd3
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# The runtime image is plain Debian, not the Rust image: the daemon needs no
+# compiler at run time, and the Rust image brought the kernel headers and the
+# C toolchain along (about 400 of the 478 HIGH/CRITICAL findings that stopped
+# the v1.0.0 release scan). apt-get upgrade pulls Debian security fixes for
+# the packages the base image ships with.
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     ca-certificates \
     python3 \
     python3-pip \
