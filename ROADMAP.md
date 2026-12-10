@@ -1,6 +1,6 @@
 # FreEco.ai Roadmap & verified status
 
-_Last verified: **2026-12-09** against this repository's `v1.0.0` tag, the
+_Last verified: **2026-12-10** against this repository's `v1.0.1` tag, the
 running daemon on this machine, and the live OpenRouter model list._
 
 Every claim below was checked against something that can disagree with it — a
@@ -1050,10 +1050,12 @@ Open:
 - ✅ Faster local speech-to-text (Whisper int8) and natural local voices (Kokoro, Piper) through `POST /api/speak` (#68).
 - ✅ The last October daemon work is on main: backup models picked up at boot, no web probe of Claude Code at boot, a "Backup model" notice in chat, team-supervision and CEO hiring rules, feature register and roadmap brought up to date (#71).
 
-## Unreleased
+## Shipped in v1.0.1
 
 - ✅ The container image runs on plain Debian with security updates, so the release scan passes; `lettre` 0.11.26 clears five new advisories (#74).
 - ✅ Hands ask the owner before calls that cannot be undone (`channel_send`, `email_send`, `file_delete`, `git_push`, `agent_kill`), and a hand's `[[ask_first]]` rules make chosen calls always ask; the Trading Hand waits for approval before any live Alpaca order (#75).
+
+## Unreleased
 
 ## Planned — containers, users, local and cloud
 
