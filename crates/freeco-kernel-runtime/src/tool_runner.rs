@@ -6600,6 +6600,7 @@ mod tests {
     async fn an_ask_first_rule_asks_whatever_else_would_skip() {
         let fake = Arc::new(
             FakeKernelHandle::new()
+                .gating("shell_exec")
                 .with_grant("agent-1", "shell_exec", "curl")
                 .asking_first_for("api.alpaca.markets", "Live orders move real money."),
         );

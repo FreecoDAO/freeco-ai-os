@@ -20,8 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `reason`). A matching call always shows an approval card with the reason,
   whatever the approval policy, the shell policy or an earlier "Always
   allow" says. Commands that cannot be read reliably and name the host count
-  as writes, and so do `curl` without a leading `-q`, `wget` without
-  `--no-config` and HTTPie (each may load a config file that adds a body),
+  as writes, and so do `curl` without a leading `-q` or with a long option
+  that is not a known read option, `wget` and HTTPie (config files and
+  abbreviated options can add a body), unquoted glob or brace characters,
   leading `NAME=value` assignments, and any other program. Percent-encoded
   and full-width spellings of the host still match. A shell rule also covers
   `process_start`, `sandbox_exec` and `process_write`. The Trading Hand uses it: a live Alpaca order, change, cancel or

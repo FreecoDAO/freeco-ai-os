@@ -237,7 +237,9 @@ const VAR_OPTIONS: &[&str] = &["-H", "--header", "-u", "--user"];
 
 /// Split a shell command into words, POSIX style. `None` for anything that
 /// makes the words depend on the shell: pipes, lists, redirections,
-/// substitutions, escapes, unquoted variables, comments, unclosed quotes.
+/// substitutions, escapes, unquoted variables, comments, unclosed quotes, and
+/// unquoted glob or brace characters (`-?` becomes `-d` when the workspace
+/// holds a file named `-d`).
 fn split_words(command: &str) -> Option<Vec<Word>> {
     let mut words = Vec::new();
     let mut cur = String::new();
@@ -295,9 +297,8 @@ fn split_words(command: &str) -> Option<Vec<Word>> {
                 }
             }
             '#' if !in_word => return None,
-            '\\' | '`' | '$' | '|' | ';' | '&' | '<' | '>' | '(' | ')' | '\n' | '\r' => {
-                return None
-            }
+            '\\' | '`' | '$' | '|' | ';' | '&' | '<' | '>' | '(' | ')' | '\n' | '\r' | '*'
+            | '?' | '[' | '{' | '}' => return None,
             ch => {
                 in_word = true;
                 cur.push(ch);
@@ -324,8 +325,8 @@ fn is_write_method(method: &str) -> bool {
     )
 }
 
-/// Whether this command sends something. A program other than curl or wget
-/// counts as a write: we cannot tell what it does.
+/// Whether this command sends something. A program other than curl counts
+/// as a write: we cannot tell what it does.
 fn command_writes(argv: &[String]) -> bool {
     // A leading `NAME=value` sets the environment, and the environment can
     // point curl or wget at another config file (`CURL_HOME`, `WGETRC`) that
@@ -337,9 +338,10 @@ fn command_writes(argv: &[String]) -> bool {
     let args = &argv[1..];
     match base_name(program).as_str() {
         "curl" => curl_writes(args),
-        "wget" => wget_writes(args),
-        // HTTPie and xh read `default_options` from a config file the agent
-        // can write, with no flag to turn it off: always a write.
+        // wget accepts abbreviated long options (`--meth=`) and `-e` inside a
+        // cluster (`-qe post_data=...`); HTTPie and xh read `default_options`
+        // from a config file the agent can write. None can be read reliably:
+        // always a write. A live read uses `curl -q`.
         _ => true,
     }
 }
@@ -357,6 +359,25 @@ fn is_assignment(word: &str) -> bool {
 
 /// curl short options that take a value.
 const CURL_SHORT_WITH_VALUE: &str = "AbcCDeEHmoPQrtuUwxYyz";
+
+/// curl long options that send nothing and take no value. curl has accepted
+/// unambiguous abbreviations of long options (`--dat`), so any long option
+/// not named here or in [`CURL_LONG_WITH_VALUE`] counts as a write.
+const CURL_LONG_READ: &[&str] = &[
+    "disable",
+    "silent",
+    "show-error",
+    "fail",
+    "fail-with-body",
+    "location",
+    "include",
+    "verbose",
+    "compressed",
+    "no-progress-meter",
+    "globoff",
+    "http1.1",
+    "http2",
+];
 
 /// curl long options that take a value, so the next word is not an option.
 const CURL_LONG_WITH_VALUE: &[&str] = &[
@@ -409,16 +430,19 @@ fn curl_writes(args: &[String]) -> bool {
                         i += 1;
                     }
                 }
-                // Bodies, uploads, and a config file that may hold either.
-                "json" | "upload-file" | "config" => return true,
-                n if n.starts_with("data") || n.starts_with("form") => return true,
-                _ => {
-                    if value.is_none()
-                        && CURL_LONG_WITH_VALUE.contains(&format!("--{name}").as_str())
-                    {
+                n if CURL_LONG_READ.contains(&n) => {
+                    if value.is_some() {
+                        return true;
+                    }
+                }
+                n if CURL_LONG_WITH_VALUE.contains(&format!("--{n}").as_str()) => {
+                    if value.is_none() {
                         i += 1;
                     }
                 }
+                // Bodies, uploads, a config file, abbreviations, anything
+                // unknown: fail closed.
+                _ => return true,
             }
         } else if let Some(cluster) = a.strip_prefix('-').filter(|c| !c.is_empty()) {
             // A cluster of short options, as in `-sXPOST` or `-sd`.
@@ -447,39 +471,6 @@ fn curl_writes(args: &[String]) -> bool {
                     _ => {}
                 }
             }
-        }
-        i += 1;
-    }
-    false
-}
-
-fn wget_writes(args: &[String]) -> bool {
-    // wget reads `~/.wgetrc` (or `$WGETRC`), which can set a method and a
-    // body, unless told not to.
-    if !args.iter().any(|a| a == "--no-config") {
-        return true;
-    }
-    let mut i = 0;
-    while i < args.len() {
-        let a = args[i].as_str();
-        let (name, value) = match a.split_once('=') {
-            Some((n, v)) if a.starts_with("--") => (n, Some(v)),
-            _ => (a, None),
-        };
-        match name {
-            "--post-data" | "--post-file" | "--body-data" | "--body-file" => return true,
-            "--method" => {
-                let method = value.or_else(|| args.get(i + 1).map(String::as_str));
-                if method.is_none_or(is_write_method) {
-                    return true;
-                }
-                if value.is_none() {
-                    i += 1;
-                }
-            }
-            // A config file may set any of the above.
-            "-e" | "--execute" | "--config" => return true,
-            _ => {}
         }
         i += 1;
     }
@@ -583,9 +574,6 @@ mod tests {
         assert!(!shell(
             "curl --disable -s -X GET https://api.alpaca.markets/v2/positions"
         ));
-        assert!(!shell(
-            "wget --no-config -qO- https://api.alpaca.markets/v2/clock"
-        ));
     }
 
     /// A config file can add a method and a body to a plain-looking read,
@@ -598,10 +586,35 @@ mod tests {
             "CURL_HOME=/tmp/x curl -q https://api.alpaca.markets/v2/account",
             "wget -qO- https://api.alpaca.markets/v2/clock",
             "WGETRC=/tmp/x wget --no-config https://api.alpaca.markets/v2/clock",
+            "wget --no-config -qO- https://api.alpaca.markets/v2/clock",
             "http GET https://api.alpaca.markets/v2/clock",
         ] {
             assert!(shell(cmd), "should ask: {cmd}");
         }
+    }
+
+    /// The shell expands unquoted globs and braces against the workspace, so
+    /// `-?` can become `-d`; abbreviated or unknown options may send a body.
+    #[test]
+    fn words_the_shell_or_the_program_may_change_ask() {
+        for cmd in [
+            "curl -q -s https://api.alpaca.markets/v2/orders -? qty=1",
+            "curl -q -s https://api.alpaca.markets/v2/orders --dat[a] qty=1",
+            "curl -q -s https://api.alpaca.markets/v2/orders -*",
+            "curl -q -s https://api.alpaca.markets/v2/orders {-d,qty=1}",
+            "curl -q --dat qty=1 https://api.alpaca.markets/v2/orders",
+            "curl -q --req POST https://api.alpaca.markets/v2/orders",
+            "curl -q --silent=yes https://api.alpaca.markets/v2/orders",
+            "wget --no-config -qO- -qe post_data=qty=1 https://api.alpaca.markets/v2/orders",
+            "wget --no-config --meth=DELETE https://api.alpaca.markets/v2/positions",
+            "wget --no-config --post-d=qty=1 https://api.alpaca.markets/v2/orders",
+        ] {
+            assert!(shell(cmd), "should ask: {cmd}");
+        }
+        // Quoted, the same characters are plain text.
+        assert!(!shell(
+            "curl -q -s 'https://api.alpaca.markets/v2/orders?status=open'"
+        ));
     }
 
     #[test]
