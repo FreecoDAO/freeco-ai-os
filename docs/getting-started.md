@@ -19,7 +19,7 @@ This guide walks you through installing FreEco.ai, configuring your first LLM pr
 ### Option 1: Desktop App (Windows / macOS / Linux)
 
 Authorized members can download the installer for their platform from the
-Association distribution channel or the authenticated [release page](https://github.com/FreecoDAO/freeco-ai/releases).
+Association distribution channel or the authenticated [release page](https://github.com/FreecoDAO/freeco-ai-os/releases).
 
 | Platform | File |
 |---|---|
@@ -47,13 +47,13 @@ user PATH.
 Requires Rust 1.87+:
 
 ```bash
-cargo install --git https://github.com/FreecoDAO/freeco-ai freeco-ai-cli
+cargo install --git https://github.com/FreecoDAO/freeco-ai-os freeco-ai-cli
 ```
 
 Or build from source:
 
 ```bash
-git clone https://github.com/FreecoDAO/freeco-ai.git
+git clone https://github.com/FreecoDAO/freeco-ai-os.git
 cd freeco-ai
 cargo install --path crates/freeco-cli --bin freeco-ai
 ```
@@ -62,20 +62,20 @@ cargo install --path crates/freeco-cli --bin freeco-ai
 
 ```bash
 docker login ghcr.io
-docker pull ghcr.io/freecodao/freeco-ai:latest
+docker pull ghcr.io/freecodao/freeco-ai-os:latest
 
 docker run -d \
   --name freeco-ai \
   -p 4200:4200 \
   -e ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY \
   -v freeco-ai-data:/data \
-  ghcr.io/freecodao/freeco-ai:latest
+  ghcr.io/freecodao/freeco-ai-os:latest
 ```
 
 Or use Docker Compose:
 
 ```bash
-git clone https://github.com/FreecoDAO/freeco-ai.git
+git clone https://github.com/FreecoDAO/freeco-ai-os.git
 cd freeco-ai
 # Set your API keys in environment or .env file
 docker compose up -d
@@ -90,7 +90,7 @@ docker run -d \
   --add-host=host.docker.internal:host-gateway \
   -e OLLAMA_HOST=http://host.docker.internal:11434 \
   -p 4200:4200 \
-  ghcr.io/freecodao/freeco-ai:latest
+  ghcr.io/freecodao/freeco-ai-os:latest
 ```
 
 For Compose, add `extra_hosts: ["host.docker.internal:host-gateway"]` to the

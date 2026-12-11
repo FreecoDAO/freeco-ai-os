@@ -289,7 +289,7 @@ By default FreEco.ai binds the API and dashboard to `127.0.0.1` (loopback only) 
 ```yaml
 services:
   freeco-ai:
-    image: ghcr.io/freecodao/freeco-ai:latest
+    image: ghcr.io/freecodao/freeco-ai-os:latest
     ports:
       - "4200:4200"
     volumes:

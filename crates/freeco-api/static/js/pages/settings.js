@@ -655,7 +655,7 @@ function settingsPage() {
     updateDownloadUrl: '',
     updateLatest: '',
     updateAvailable: false,
-    updateUrl: 'https://github.com/FreecoDAO/freeco-ai/releases/latest',
+    updateUrl: 'https://github.com/FreecoDAO/freeco-ai-os/releases/latest',
     autoUpdateCheck: localStorage.getItem('freeco_auto_update_check') !== 'off',
 
     // -- Dynamic config state --
@@ -835,7 +835,7 @@ function settingsPage() {
       this.updateChecking = true;
       this.updateStatus = '';
       try {
-        var res = await fetch('https://api.github.com/repos/FreecoDAO/freeco-ai/releases/latest', { headers: { Accept: 'application/vnd.github+json' } });
+        var res = await fetch('https://api.github.com/repos/FreecoDAO/freeco-ai-os/releases/latest', { headers: { Accept: 'application/vnd.github+json' } });
         if (!res.ok) throw new Error('GitHub API returned ' + res.status);
         var rel = await res.json();
         this.updateLatest = String(rel.tag_name || '').replace(/^v/, '');
@@ -904,7 +904,7 @@ function settingsPage() {
           return;
         }
         // Browser / portable / CLI: send them to the download page.
-        var url = this.updateUrl || 'https://github.com/FreecoDAO/freeco-ai/releases/latest';
+        var url = this.updateUrl || 'https://github.com/FreecoDAO/freeco-ai-os/releases/latest';
         // Show the link before trying to open it, not after failing to.
         // `window.open` is blocked by default in most browsers and in some
         // webviews, and the old code only revealed the URL inside a toast that
