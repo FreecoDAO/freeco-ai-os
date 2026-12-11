@@ -289,7 +289,7 @@ open-source materials and their existing licenses remain identified in
 
 ### 🪟 Windows — step by step
 
-1. Open the **[latest release](https://github.com/FreecoDAO/freeco-ai/releases/latest)** and download the
+1. Open the **[latest release](https://github.com/FreecoDAO/freeco-ai-os/releases/latest)** and download the
    `FreEco.ai_*_x64-setup.exe` installer (64-bit — for almost every PC). On
    an ARM tablet, download the `FreEco.ai_*_arm64-setup.exe` installer instead.
 2. **Double-click** the downloaded file.
@@ -305,13 +305,13 @@ open-source materials and their existing licenses remain identified in
 
 ### 🍎 macOS
 
-Download the **[.dmg](https://github.com/FreecoDAO/freeco-ai/releases/latest)**,
+Download the **[.dmg](https://github.com/FreecoDAO/freeco-ai-os/releases/latest)**,
 open it, drag **FreEco.ai** to Applications. First launch: **right-click the
 app → Open** (needed once, because it isn't Apple-signed yet).
 
 ### 🐧 Linux
 
-Download the **[.AppImage](https://github.com/FreecoDAO/freeco-ai/releases/latest)**
+Download the **[.AppImage](https://github.com/FreecoDAO/freeco-ai-os/releases/latest)**
 (`chmod +x` then double-click), or the **`.deb`** (`sudo apt install ./FreEco.ai_*.deb`).
 
 ### 🔌 Portable USB and Kubuntu live USB
@@ -323,13 +323,13 @@ using [`scripts/kubuntu-usb.sh`](scripts/kubuntu-usb.sh), then run the portable
 bundle inside Kubuntu. A signed FreEco-customized Kubuntu image is not yet
 available, so no such image is offered as a download.
 
-👉 **[All downloads](https://github.com/FreecoDAO/freeco-ai/releases/latest)** — choose a Windows `-setup.exe` (x64 or ARM64), macOS `.dmg` (Intel or Apple Silicon), Linux `.AppImage`/`.deb`, or a portable bundle. Use CLI archives only for command-line deployments.
+👉 **[All downloads](https://github.com/FreecoDAO/freeco-ai-os/releases/latest)** — choose a Windows `-setup.exe` (x64 or ARM64), macOS `.dmg` (Intel or Apple Silicon), Linux `.AppImage`/`.deb`, or a portable bundle. Use CLI archives only for command-line deployments.
 
 ---
 
 > **Latest release: v0.9.5 (August 2026)**
 >
-> FreEco.ai is feature complete but still pre-1.0. Expect rough edges and breaking changes between minor versions. We ship fast and fix fast. Pin to a specific commit for production use until v1.0. [Report issues here.](https://github.com/FreecoDAO/freeco-ai/issues)
+> FreEco.ai is feature complete but still pre-1.0. Expect rough edges and breaking changes between minor versions. We ship fast and fix fast. Pin to a specific commit for production use until v1.0. [Report issues here.](https://github.com/FreecoDAO/freeco-ai-os/issues)
 >
 > The next `main` release includes the completed rand 0.9 migration, a Kubuntu
 > live-USB helper, and release-workflow hardening. These changes are validated
@@ -346,7 +346,7 @@ Traditional agent frameworks wait for you to type something. FreEco.ai runs **au
 The entire system compiles to a **single ~32MB binary**. One install, one command, your agents are live.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/FreecoDAO/freeco-ai/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/FreecoDAO/freeco-ai-os/main/scripts/install.sh | sh
 freeco-ai init
 freeco-ai start
 # Dashboard live at http://localhost:4200
@@ -356,7 +356,7 @@ freeco-ai start
 <summary><strong>Windows</strong></summary>
 
 ```powershell
-irm https://raw.githubusercontent.com/FreecoDAO/freeco-ai/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/FreecoDAO/freeco-ai-os/main/scripts/install.ps1 | iex
 freeco-ai init
 freeco-ai start
 ```
@@ -371,7 +371,7 @@ On Windows without the MSVC Build Tools, see [Building on Windows](docs/building
 (or just use `./scripts/dev-build.ps1` / `./scripts/dev-build.sh`).
 
 ```bash
-git clone https://github.com/FreecoDAO/freeco-ai.git
+git clone https://github.com/FreecoDAO/freeco-ai-os.git
 cd freeco-ai
 cargo build --release -p freeco-ai-cli
 ./target/release/freeco-ai init         # creates ~/.freeco-ai/config.toml
@@ -755,7 +755,7 @@ curl -X POST localhost:4200/v1/chat/completions \
 
 ```bash
 # 1. Install (macOS/Linux)
-curl -fsSL https://raw.githubusercontent.com/FreecoDAO/freeco-ai/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/FreecoDAO/freeco-ai-os/main/scripts/install.sh | sh
 
 # 2. Initialize. Walks you through provider setup.
 freeco-ai init
@@ -780,7 +780,7 @@ freeco-ai agent spawn coder
 <summary><strong>Windows (PowerShell)</strong></summary>
 
 ```powershell
-irm https://raw.githubusercontent.com/FreecoDAO/freeco-ai/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/FreecoDAO/freeco-ai-os/main/scripts/install.ps1 | iex
 freeco-ai init
 freeco-ai start
 ```
@@ -813,7 +813,7 @@ FreEco.ai v0.5.10 is pre-1.0. The architecture is solid, the test suite is compr
 
 - **Breaking changes** may occur between minor versions until v1.0.
 - **Some Hands** are more mature than others. Browser and Researcher are the most battle tested.
-- **Edge cases** exist. If you find one, [open an issue](https://github.com/FreecoDAO/FreEco-ai/issues).
+- **Edge cases** exist. If you find one, [open an issue](https://github.com/FreecoDAO/freeco-ai-os/issues).
 - **Pin to a specific commit** for production deployments until v1.0.
 
 We ship fast and fix fast. The goal is a rock solid v1.0 by mid 2026.
@@ -842,7 +842,7 @@ any paid distribution.
 
 - [Website & Documentation](https://freeco.ai)
 - [Quick Start Guide](https://freeco.ai/docs/getting-started)
-- [GitHub](https://github.com/FreecoDAO/FreEco-ai)
+- [GitHub](https://github.com/FreecoDAO/freeco-ai-os)
 - [Twitter / X](https://x.com/FreEcoAI)
 
 ---
@@ -860,7 +860,7 @@ any paid distribution.
 <p align="center">
   <a href="https://www.freeco.ai/">Website</a> &bull;
 
-  <a href="https://www.buymeacoffee.com/FreecoDAO/freeco-ai" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" style="height: 60px !important;width: 217px !important;" ></a>
+  <a href="https://www.buymeacoffee.com/FreecoDAO/freeco-ai-os" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" style="height: 60px !important;width: 217px !important;" ></a>
 </p>
 
 ---

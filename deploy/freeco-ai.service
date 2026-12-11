@@ -1,6 +1,6 @@
 [Unit]
 Description=FreEco.ai Agent OS Daemon
-Documentation=https://github.com/FreecoDAO/freeco-ai
+Documentation=https://github.com/FreecoDAO/freeco-ai-os
 After=network-online.target
 Wants=network-online.target
 

@@ -11,7 +11,7 @@
 
 set -euo pipefail
 
-REPO="FreecoDAO/freeco-ai"
+REPO="FreecoDAO/freeco-ai-os"
 VERSION="${1:-${FREECO_AI_VERSION:-${FRECO_AI_VERSION:-}}}"
 OUT_DIR="${2:-dist/freeco-portable}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

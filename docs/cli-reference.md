@@ -29,7 +29,7 @@ cargo build --release -p freeco-ai-cli
 ### Docker
 
 ```bash
-docker run -it ghcr.io/freecodao/freeco-ai:latest
+docker run -it ghcr.io/freecodao/freeco-ai-os:latest
 ```
 
 ### Shell installer

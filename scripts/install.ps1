@@ -10,7 +10,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$Repo = "FreecoDAO/freeco-ai"
+$Repo = "FreecoDAO/freeco-ai-os"
 $DefaultInstallDir = Join-Path $env:USERPROFILE ".freeco-ai\bin"
 $InstallDir = if ($env:FREECO_AI_INSTALL_DIR) { $env:FREECO_AI_INSTALL_DIR } elseif ($env:FRECO_AI_INSTALL_DIR) { $env:FRECO_AI_INSTALL_DIR } else { $DefaultInstallDir }
 $ReleaseHeaders = @{ Accept = "application/vnd.github+json" }
@@ -60,7 +60,7 @@ function Get-Architecture {
         { $_ -in "ARM64", "AARCH64", "ARM" }     { return "aarch64" }
         default {
             Write-Host "  Unsupported architecture: $arch (detection may have failed)" -ForegroundColor Red
-            Write-Host "  Try: cargo install --git https://github.com/FreecoDAO/freeco-ai freeco-ai-cli" -ForegroundColor Yellow
+            Write-Host "  Try: cargo install --git https://github.com/FreecoDAO/freeco-ai-os freeco-ai-cli" -ForegroundColor Yellow
             exit 1
         }
     }

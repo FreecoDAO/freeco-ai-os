@@ -15,7 +15,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEVCNDBCNDM4NEUzMTg4QjcKUldTM2lERk9PTFJBNis0VFBZc2NmR1NGc3ZXYStsWFRocitLamJOb2Q4OUwwNlh4VkRKS1FJZzQK",
       "endpoints": [
-        "https://github.com/FreecoDAO/freeco-ai/releases/latest/download/latest.json"
+        "https://github.com/FreecoDAO/freeco-ai-os/releases/latest/download/latest.json"
       ],
       "windows": {
         "installMode": "passive"
