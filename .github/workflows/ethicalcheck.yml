@@ -32,7 +32,7 @@ jobs:
       - name: OWASP ZAP API Scan
         uses: zaproxy/action-api-scan@v0.10.0
         with:
-          target: ${{ github.event.inputs.target_url || 'https://raw.githubusercontent.com/FreecoDAO/freeco-ai/main/docs/openapi.yaml' }}
+          target: ${{ github.event.inputs.target_url || 'https://raw.githubusercontent.com/FreecoDAO/freeco-ai-os/main/docs/openapi.yaml' }}
           fail_action: false
           cmd_options: '-a'
 

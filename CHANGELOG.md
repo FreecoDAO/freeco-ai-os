@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The update check in the dashboard and Settings, the desktop updater, the
+  install scripts and the docs pointed at the old repository
+  `FreecoDAO/freeco-ai`, which GitHub now forwards to the archived open fork
+  (latest v0.9.5). A v0.9.7 install was told "You are on the latest
+  version" while v1.0.1 was out. They now use `FreecoDAO/freeco-ai-os` and
+  the image `ghcr.io/freecodao/freeco-ai-os`.
+
 ## [1.0.1] - 2026-12-10
 
 ### Fixed

@@ -1057,6 +1057,8 @@ Open:
 
 ## Unreleased
 
+- ✅ Update checks, installers and docs point at `FreecoDAO/freeco-ai-os`, so installs see v1.0.1 and later.
+
 ## Planned — containers, users, local and cloud
 
 The sequence matters more than the items. Phase 1 is a gate: every later phase

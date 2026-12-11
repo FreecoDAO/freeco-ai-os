@@ -37,7 +37,7 @@ or upstream Freeco material.
 ### Clone and Build
 
 ```bash
-git clone https://github.com/FreecoDAO/FreEco-ai.git
+git clone https://github.com/FreecoDAO/freeco-ai-os.git
 cd freeco
 cargo build
 ```
@@ -375,6 +375,6 @@ Please report unacceptable behavior to the maintainers.
 
 ## Questions?
 
-- Open a [GitHub Discussion](https://github.com/FreecoDAO/FreEco-ai/discussions) for questions.
-- Open a [GitHub Issue](https://github.com/FreecoDAO/FreEco-ai/issues) for bugs or feature requests.
+- Open a [GitHub Discussion](https://github.com/FreecoDAO/freeco-ai-os/discussions) for questions.
+- Open a [GitHub Issue](https://github.com/FreecoDAO/freeco-ai-os/issues) for bugs or feature requests.
 - Check the [docs/](docs/) directory for detailed guides on specific topics.

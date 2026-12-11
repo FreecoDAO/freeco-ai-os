@@ -225,7 +225,7 @@ document.addEventListener('alpine:init', function() {
       var last = Number(localStorage.getItem('freeco_update_last_check') || 0);
       if (Date.now() - last < 24 * 60 * 60 * 1000) return;
       try {
-        var res = await fetch('https://api.github.com/repos/FreecoDAO/freeco-ai/releases/latest', { headers: { Accept: 'application/vnd.github+json' } });
+        var res = await fetch('https://api.github.com/repos/FreecoDAO/freeco-ai-os/releases/latest', { headers: { Accept: 'application/vnd.github+json' } });
         if (!res.ok) return;
         var rel = await res.json();
         var latest = String(rel.tag_name || '').replace(/^v/, '').split('.').map(Number);
