@@ -121,7 +121,7 @@ convert icon.svg -resize 256x256 -define icon:auto-resize=256,128,64,48,32,16 ic
 Options:
 - **GitHub Pages**: Point `freeco.ai` to a GitHub Pages site that redirects `/` to `scripts/install.sh` and `/install.ps1` to `scripts/install.ps1` from the repo's latest release.
 - **Cloudflare Workers / Vercel**: Serve the install scripts with proper `Content-Type: text/plain` headers.
-- **Raw GitHub redirect**: Use `freeco.ai` as a CNAME to `raw.githubusercontent.com/FreecoDAO/FreEco-ai/main/scripts/install.sh` (less reliable).
+- **Raw GitHub redirect**: Use `freeco.ai` as a CNAME to `raw.githubusercontent.com/FreecoDAO/freeco-ai-os/main/scripts/install.sh` (less reliable).
 
 The install scripts reference:
 - `https://freeco.ai` → serves `scripts/install.sh`
@@ -129,7 +129,7 @@ The install scripts reference:
 
 Until the domain is set up, users can install via:
 ```bash
-curl -sSf https://raw.githubusercontent.com/FreecoDAO/FreEco-ai/main/scripts/install.sh | sh
+curl -sSf https://raw.githubusercontent.com/FreecoDAO/freeco-ai-os/main/scripts/install.sh | sh
 ```
 
 ---
@@ -238,7 +238,7 @@ After the release workflow completes (~15-30 min):
 - [ ] SHA256 checksum files present for each CLI archive
 
 ### Auto-Updater Manifest
-Visit: `https://github.com/FreecoDAO/FreEco-ai/releases/latest/download/latest.json`
+Visit: `https://github.com/FreecoDAO/freeco-ai-os/releases/latest/download/latest.json`
 
 - [ ] JSON is valid
 - [ ] Contains `signature` fields (not empty strings)

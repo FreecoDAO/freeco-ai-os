@@ -3,7 +3,7 @@
 ## Desktop application
 
 Download the platform installer from the
-[releases page](https://github.com/FreecoDAO/freeco-ai/releases). The desktop
+[releases page](https://github.com/FreecoDAO/freeco-ai-os/releases). The desktop
 application starts the local server and opens the dashboard.
 
 ## Build from source

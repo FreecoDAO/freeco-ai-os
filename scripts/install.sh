@@ -10,7 +10,7 @@
 
 set -euo pipefail
 
-REPO="FreecoDAO/freeco-ai"
+REPO="FreecoDAO/freeco-ai-os"
 INSTALL_DIR="${FREECO_AI_INSTALL_DIR:-${FRECO_AI_INSTALL_DIR:-$HOME/.freeco-ai/bin}}"
 RELEASE_TOKEN="${FREECO_AI_RELEASE_TOKEN:-}"
 

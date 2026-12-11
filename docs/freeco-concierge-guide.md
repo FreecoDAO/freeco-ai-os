@@ -128,7 +128,7 @@ community and vendor MCP servers (CRMs, calendars, databases, GitHub, cloud driv
 We curate ready‑to‑use tools and MCP connectors under the FreEco org so you don't start from
 scratch:
 
-- **Main repo:** <https://github.com/FreecoDAO/freeco-ai> — the platform, built‑in tools, and
+- **Main repo:** <https://github.com/FreecoDAO/freeco-ai-os> — the platform, built‑in tools, and
   agent templates (`docs/agent-templates.md`).
 - **Community MCP servers:** browse the public directory at
   <https://github.com/modelcontextprotocol/servers> for CRM, email, calendar, database,
