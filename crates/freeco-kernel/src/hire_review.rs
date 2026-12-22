@@ -55,6 +55,7 @@ const CATALOGUE: &[&str] = &[
     "freeco",
     "freeco-ceo",
     "freeco-concierge",
+    "freeco-concierge-assistant",
     "freeco-developer",
     "freeco-kids",
     "freeco-secretary",

@@ -14282,10 +14282,40 @@ impl GrantFilter {
 
 /// Body of `DELETE /api/permissions/grants`: `{"all": true}` revokes every
 /// allowance.
-#[derive(serde::Deserialize, Default)]
+#[derive(serde::Deserialize, Default, Default)]
 pub struct RevokeAllBody {
     #[serde(default)]
     pub all: bool,
+}
+
+/// Largest body the small control endpoints (allowance revoke, emergency
+/// stop engage and release) accept. Their bodies are a few fields long.
+const SMALL_CONTROL_BODY_MAX: usize = 1024;
+
+/// Parses an optional, small JSON control body into a fixed type. An empty,
+/// oversized or malformed body yields the type's default, so the endpoint
+/// treats it exactly like a request without a body.
+fn small_json_body<T: serde::de::DeserializeOwned + Default>(body: &[u8]) -> T {
+    if body.is_empty() || body.len() > SMALL_CONTROL_BODY_MAX {
+        return T::default();
+    }
+    serde_json::from_slice::<T>(body).unwrap_or_default()
+}
+
+/// Optional body of POST /api/system/freeze.
+#[derive(Debug, Default, serde::Deserialize)]
+struct FreezeBody {
+    #[serde(default)]
+    actor: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+/// Body of DELETE /api/system/freeze.
+#[derive(Debug, Default, serde::Deserialize)]
+struct ResumeBody {
+    #[serde(default)]
+    confirm: Option<String>,
 }
 
 /// GET /api/permissions/grants — The owner's live "Allow for this
@@ -14353,9 +14383,7 @@ pub async fn revoke_permission_grants(
     // Read the body by hand: the dashboard sends `Content-Type:
     // application/json` on every request, even a DELETE with no body, and a
     // `Json` extractor would reject that empty body before this handler ran.
-    let body_all = serde_json::from_slice::<RevokeAllBody>(&body)
-        .map(|b| b.all)
-        .unwrap_or(false);
+    let body_all = small_json_body::<RevokeAllBody>(&body).all;
     let all = filter.all.unwrap_or(false) || body_all;
     let (agent, session) = (filter.agent(), filter.session());
     if agent.is_none() && session.is_none() && !all {
@@ -17348,16 +17376,16 @@ pub async fn freeze_system(
 /// the owner says was used, not proof of who sent the request.
 fn freeze_actor_and_reason(body: &[u8]) -> (&'static str, String) {
     const DEFAULT_REASON: &str = "STOP pressed";
-    let v = serde_json::from_slice::<serde_json::Value>(body).unwrap_or_default();
-    let actor = match v.get("actor").and_then(|a| a.as_str()).map(str::trim) {
+    let v = small_json_body::<FreezeBody>(body);
+    let actor = match v.actor.as_deref().map(str::trim) {
         Some("cli") => "cli",
         Some("tray") => "tray",
         Some("hotkey") => "hotkey",
         _ => "dashboard",
     };
     let reason: String = v
-        .get("reason")
-        .and_then(|r| r.as_str())
+        .reason
+        .as_deref()
         .map(|r| {
             r.trim()
                 .chars()
@@ -17384,13 +17412,8 @@ pub async fn unfreeze_system(
     if let Err((code, body)) = require_owner(&state, &headers) {
         return (code, body).into_response();
     }
-    let confirmed = serde_json::from_slice::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|v| {
-            v.get("confirm")
-                .and_then(|c| c.as_str())
-                .map(str::to_string)
-        })
+    let confirmed = small_json_body::<ResumeBody>(&body)
+        .confirm
         .is_some_and(|c| c == RESUME_CONFIRMATION);
     if !confirmed {
         return (
@@ -17441,6 +17464,15 @@ mod freeze_body_tests {
         let (actor, reason) = freeze_actor_and_reason(body.as_bytes());
         assert_eq!(actor, "dashboard");
         assert_eq!(reason.chars().count(), 200);
+    }
+
+    #[test]
+    fn an_oversized_body_counts_as_no_body() {
+        let body = format!(r#"{{"actor":"cli","reason":"{}"}}"#, "y".repeat(2000));
+        assert_eq!(
+            freeze_actor_and_reason(body.as_bytes()),
+            ("dashboard", "STOP pressed".to_string())
+        );
     }
 }
 
