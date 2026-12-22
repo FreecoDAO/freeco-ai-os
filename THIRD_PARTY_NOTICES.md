@@ -1,7 +1,10 @@
 # Third-Party Notices
 
-FreEco.ai is licensed under MIT OR Apache-2.0 (see `LICENSE-MIT` and
-`LICENSE-APACHE`). It contains, or is derived from, the third-party works
+FreEco.ai is licensed under the FreEco Ethical Licence 1.0 (see `LICENSE.md`),
+a modified Hippocratic License 3.0. Releases up to and including 1.0.2 were
+published under MIT OR Apache-2.0 (see `LICENSE-MIT` and `LICENSE-APACHE`),
+and those files continue to govern the OpenFang-derived and other third-party
+portions. FreEco.ai contains, or is derived from, the third-party works
 listed below. Their copyright and permission notices are reproduced or
 referenced here as their licences require, and form part of FreEco.ai's
 licence terms for those portions.
@@ -88,6 +91,17 @@ binary. Each directory keeps its own `LICENSE` file:
   `founder-consumer`, `founder-launch`, `founder-marketing`, `founder-offer`,
   `founder-ops`, `founder-plan`, `founder-pricing`: MIT,
   "Copyright (c) 2026 Jake Schincariol".
+
+## 6. Hippocratic License 3.0 (licence text)
+
+`LICENSE.md` (the FreEco Ethical Licence 1.0) is adapted from the Hippocratic
+License 3.0 with the CL, ECO, EXTR, FFD, MIL and SV modules, by the
+Organization for Ethical Source, <https://firstdonoharm.dev/version/3/0/cl-eco-extr-ffd-mil-sv.md>.
+The Hippocratic License text is licensed under the Creative Commons Attribution
+4.0 International licence (<https://creativecommons.org/licenses/by/4.0/>).
+Changes: new title, version and copyright line; an added condition 3.1.17
+(Animal Protection); the former 3.1.17 renumbered 3.1.18. The Organization for
+Ethical Source has not reviewed or endorsed the adapted text.
 
 ## Reporting an omission
 

@@ -5,10 +5,11 @@
   "main": "index.js",
   "types": "index.d.ts",
   "keywords": ["freeco", "agent", "ai", "llm", "sdk"],
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE.md",
   "repository": {
     "type": "git",
-    "url": "https://github.com/freeco/freeco"
+    "url": "https://github.com/FreecoDAO/freeco-ai-os",
+    "directory": "sdk/javascript"
   },
   "engines": {
     "node": ">=18.0.0"

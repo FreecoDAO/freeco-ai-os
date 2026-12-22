@@ -1063,6 +1063,14 @@ Open:
 
 ## Unreleased
 
+- 🟨 **FreEco Ethical Licence 1.0** (`LICENSE.md`): Hippocratic License 3.0
+  with CL, ECO, EXTR, FFD, MIL and SV plus an animal-protection condition,
+  replacing MIT OR Apache-2.0 from the release after 1.0.2; every licence
+  statement updated; a working ZAP API scan (freeze and single-agent routes
+  excluded); the Python SDK packaged with `pyproject.toml` (Python 3.9+).
+  Still open: legal review of the licence text, and consent (or a CLA) from
+  the other contributors for their post-fork code before the next release.
+
 ## Planned — containers, users, local and cloud
 
 The sequence matters more than the items. Phase 1 is a gate: every later phase

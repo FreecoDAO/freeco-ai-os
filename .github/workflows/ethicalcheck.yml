@@ -1,44 +1,130 @@
-# OWASP ZAP API Security Scan
-# Replaces the removed apisec-inc/ethicalcheck-action with the maintained
-# OWASP ZAP API scanner for automated API security testing.
+# API security scan with OWASP ZAP.
+#
+# Builds the daemon image from this checkout, starts it on the runner, and
+# scans the routes described in docs/openapi.yaml with ZAP's automation
+# framework (.github/zap/plan.yaml). The results go to GitHub code scanning
+# as SARIF and are kept as a workflow artifact.
+#
+# The scan only covers the routes in docs/openapi.yaml: add a route there to
+# have it scanned.
 
-name: EthicalCheck-Workflow
+name: API security scan (ZAP)
 
 on:
-  # Only runs on manual trigger or weekly schedule since it needs a live API target.
   schedule:
     - cron: '17 7 * * 3'
   workflow_dispatch:
-    inputs:
-      target_url:
-        description: "OpenAPI spec URL to scan"
-        required: false
-        default: ""
 
 permissions:
   contents: read
 
+concurrency:
+  group: zap-api-scan
+  cancel-in-progress: false
+
 jobs:
-  api-security-scan:
+  zap:
+    name: ZAP API scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
     permissions:
+      contents: read
+      # upload-sarif writes the results to code scanning, and reads the
+      # workflow run to attach them to it.
       security-events: write
       actions: read
-      issues: write
-    runs-on: ubuntu-latest
-
+    env:
+      IMAGE: freeco-ai:zap-scan
+      CONTAINER: freeco-zap-target
+      TARGET: http://127.0.0.1:4200
     steps:
       - uses: actions/checkout@v7
 
-      - name: OWASP ZAP API Scan
-        uses: zaproxy/action-api-scan@v0.10.0
-        with:
-          target: ${{ github.event.inputs.target_url || 'https://raw.githubusercontent.com/FreecoDAO/freeco-ai-os/main/docs/openapi.yaml' }}
-          fail_action: false
-          cmd_options: '-a'
+      # Built from this checkout, so the scan tests the code being reviewed.
+      # LTO off and more codegen units keep the build inside the time limit;
+      # the scan does not need a size-optimised binary.
+      - name: Build daemon image
+        run: |
+          docker build \
+            --build-arg LTO=false \
+            --build-arg CODEGEN_UNITS=16 \
+            --build-arg FREECO_GIT_SHA="${GITHUB_SHA}" \
+            -t "$IMAGE" .
 
-      - name: Upload SARIF results
-        if: always()
+      - name: Start daemon
+        run: |
+          docker run -d --name "$CONTAINER" --network host \
+            -e FREECO_AI_LISTEN=127.0.0.1:4200 \
+            -e FREECO_AI_ALLOW_NO_AUTH=1 \
+            "$IMAGE" start
+
+      - name: Wait for /api/health
+        run: |
+          for i in $(seq 1 90); do
+            if curl -fsS "$TARGET/api/health"; then
+              echo
+              echo "Daemon is up after $((i * 2)) seconds."
+              exit 0
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" != "true" ]; then
+              echo "::error::The daemon container stopped before it became healthy."
+              docker logs "$CONTAINER" || true
+              exit 1
+            fi
+            sleep 2
+          done
+          echo "::error::The daemon did not answer $TARGET/api/health within 180 seconds."
+          docker logs "$CONTAINER" || true
+          exit 1
+
+      # ZAP runs as uid 1000 inside its image and writes its reports to
+      # zap-out/, so that directory must be writable by it.
+      #
+      # Exit codes of the automation framework: 0 success, 1 error (a job
+      # failed, or the exitStatus job found an alert at errorLevel or above),
+      # 2 warning (an alert at warnLevel, or a job warning). Errors fail this
+      # step; warnings are reported and the findings go to code scanning.
+      - name: Run ZAP automation plan
+        run: |
+          mkdir -p zap-out
+          chmod a+rwx zap-out
+          set +e
+          docker run --rm --network host \
+            -v "$PWD:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:stable \
+            zap.sh -cmd -autorun /zap/wrk/.github/zap/plan.yaml
+          status=$?
+          set -e
+          echo "ZAP exit code: $status"
+          case "$status" in
+            0) ;;
+            2) echo "::warning::ZAP reported warnings; see the code scanning results and the zap-report artifact." ;;
+            *) echo "::error::ZAP failed, or found a high-risk alert (exit code $status). See the code scanning results and the zap-report artifact."; exit "$status" ;;
+          esac
+          test -s zap-out/zap.sarif.json || { echo "::error::ZAP wrote no SARIF report."; exit 1; }
+
+      - name: Upload SARIF to code scanning
+        if: always() && hashFiles('zap-out/zap.sarif.json') != ''
         uses: github/codeql-action/upload-sarif@v4
         with:
-          sarif_file: report_json.json
-        continue-on-error: true
+          sarif_file: zap-out/zap.sarif.json
+          category: zap-api-scan
+
+      - name: Upload ZAP reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zap-report
+          path: zap-out/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Daemon logs
+        if: always()
+        run: docker logs "$CONTAINER" 2>&1 | tail -n 300 || true
+
+      - name: Clean up
+        if: always()
+        run: |
+          docker rm -f "$CONTAINER" || true
+          docker image rm -f "$IMAGE" || true
