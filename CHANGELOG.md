@@ -115,6 +115,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CLI `freeco-ai agent pause <id>` and `freeco-ai agent resume <id>`.
 - TUI agent detail: `[p] Pause` next to `[k] Kill`.
 
+- `LICENSE.md`: the FreEco Ethical Licence 1.0. It is the Hippocratic License
+  3.0 with the CL, ECO, EXTR, FFD, MIL and SV modules, by the Organization for
+  Ethical Source (used under CC BY 4.0), plus one added condition: the
+  software must not be used to kill, harm, abuse, exploit or confine
+  non-human animals (including animal agriculture, animal testing and animal
+  entertainment), or to destroy or damage ecosystems.
+- `sdk/python/README.md`, explaining that the Python SDK is optional: it is
+  for external Python programs that drive the REST API and for
+  Python-subprocess agents, and nothing in FreEco.ai depends on it.
+- `docs/openapi.yaml` now describes the approval, emergency-freeze and
+  permission-grant routes, and the full request and response bodies of the
+  agent routes, so the API scan reaches them.
+- The container image carries `LICENSE.md`, `LICENSE-MIT`, `LICENSE-APACHE`
+  and `THIRD_PARTY_NOTICES.md` in `/usr/share/doc/freeco-ai/`.
+- A CI check that the copies of `LICENSE.md` in the npm and Python packages
+  and the Claude Code plugin match the root file.
+
 ### Changed
 
 - `GET /api/system/freeze` reads the kernel latch and says when the stop was
@@ -154,6 +171,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deletion even after a rename. On an existing install that is the old
   generic assistant; it was already protected by its name "assistant".
 
+- **Licence.** From the release after 1.0.2, FreEco.ai is licensed under the
+  FreEco Ethical Licence 1.0 instead of MIT OR Apache-2.0. This is an ethical
+  source licence, not an OSI-approved open-source licence. Releases up to and
+  including 1.0.2 stay available under MIT OR Apache-2.0, and the portions
+  derived from OpenFang and other third-party works keep their own licences;
+  `LICENSE-MIT` and `LICENSE-APACHE` now open with a note saying so.
+- Every licence statement follows: the Cargo workspace uses
+  `license-file = "LICENSE.md"` and `publish = false` (there is no SPDX
+  identifier for the licence, and the crates are not published), the npm
+  packages and the Claude Code plugin say `SEE LICENSE IN LICENSE.md`, the
+  container label says `LicenseRef-FreEco-Ethical-1.0`, the desktop installer
+  shows `LICENSE.md` and a copyright line, and the README, the docs site,
+  `THIRD_PARTY_NOTICES.md` and the CLI, dashboard and web-site text say
+  "ethical source" where they said "open-source".
+- `SUSTAINABILITY.md` explains the licence's ethical aim: FreEco.ai is for
+  ethical, vegan and ecological purposes and must not be used to ruin, kill,
+  abuse or damage animals, humans or ecosystems. Those restrictions are now
+  licence terms, where the earlier text called them requests.
+- The licence files name Free Eco Association and FreEco.ai Contributors.
+  The OpenFang copyright notice, which MIT and Apache-2.0 require us to keep,
+  moved to the new `THIRD_PARTY_NOTICES.md`, together with the notices of the
+  bundled dashboard libraries and fonts.
+- The product is called FreEco.ai Ethical AI Agentic OS throughout docs, agent
+  prompts, crate descriptions and user-facing text. Upstream names (FangHub,
+  RightNow) are gone.
+- The Python SDK is packaged with `sdk/python/pyproject.toml` instead of
+  `setup.py`: version 1.0.2, the shipped module names `freeco_ai_sdk` and
+  `freeco_ai_client`, the licence file, and the project URL. It now needs
+  Python 3.9 or newer (it said 3.8): the build backend it needs, setuptools
+  77 or newer, does not run on Python 3.8.
+- The npm package `@freeco/sdk` points at this repository instead of
+  `github.com/freeco/freeco`.
+- `docs/openapi.yaml` reports version 1.0.2 instead of 0.6.9.
+
 ### Removed
 
 - The API-only `frozen` flag. The kernel latch replaces it.
@@ -163,6 +214,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its markup and styles). The main agent lives in the Chat page, which
   already has approvals, voice and dictation. The WebSocket `parallel` flag
   that only the widget sent is gone too.
+
+- The Buy Me a Coffee button, the RightNow logo and `.github/FUNDING.yml`
+  (its Sponsors account does not exist).
+- The remaining OpenFang code: the legacy `OPENFANG_*` environment variable
+  fallbacks, the `OPENFANG_VAULT_KEY` fallback, and the one-time migration of
+  `~/.openfang` and `openfang.db`. No install still needs them.
+- `sdk/python/setup.py`, replaced by `pyproject.toml`.
 
 ### Fixed
 
@@ -213,72 +271,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The scan leaves out the freeze and unfreeze routes and the single-agent
   route, because the daemon runs without auth there and an attack on them
   would freeze the system or kill the agent and spoil the rest of the scan.
-
-### Added
-
-- `LICENSE.md`: the FreEco Ethical Licence 1.0. It is the Hippocratic License
-  3.0 with the CL, ECO, EXTR, FFD, MIL and SV modules, by the Organization for
-  Ethical Source (used under CC BY 4.0), plus one added condition: the
-  software must not be used to kill, harm, abuse, exploit or confine
-  non-human animals (including animal agriculture, animal testing and animal
-  entertainment), or to destroy or damage ecosystems.
-- `sdk/python/README.md`, explaining that the Python SDK is optional: it is
-  for external Python programs that drive the REST API and for
-  Python-subprocess agents, and nothing in FreEco.ai depends on it.
-- `docs/openapi.yaml` now describes the approval, emergency-freeze and
-  permission-grant routes, and the full request and response bodies of the
-  agent routes, so the API scan reaches them.
-- The container image carries `LICENSE.md`, `LICENSE-MIT`, `LICENSE-APACHE`
-  and `THIRD_PARTY_NOTICES.md` in `/usr/share/doc/freeco-ai/`.
-- A CI check that the copies of `LICENSE.md` in the npm and Python packages
-  and the Claude Code plugin match the root file.
-
-### Changed
-
-- **Licence.** From the release after 1.0.2, FreEco.ai is licensed under the
-  FreEco Ethical Licence 1.0 instead of MIT OR Apache-2.0. This is an ethical
-  source licence, not an OSI-approved open-source licence. Releases up to and
-  including 1.0.2 stay available under MIT OR Apache-2.0, and the portions
-  derived from OpenFang and other third-party works keep their own licences;
-  `LICENSE-MIT` and `LICENSE-APACHE` now open with a note saying so.
-- Every licence statement follows: the Cargo workspace uses
-  `license-file = "LICENSE.md"` and `publish = false` (there is no SPDX
-  identifier for the licence, and the crates are not published), the npm
-  packages and the Claude Code plugin say `SEE LICENSE IN LICENSE.md`, the
-  container label says `LicenseRef-FreEco-Ethical-1.0`, the desktop installer
-  shows `LICENSE.md` and a copyright line, and the README, the docs site,
-  `THIRD_PARTY_NOTICES.md` and the CLI, dashboard and web-site text say
-  "ethical source" where they said "open-source".
-- `SUSTAINABILITY.md` explains the licence's ethical aim: FreEco.ai is for
-  ethical, vegan and ecological purposes and must not be used to ruin, kill,
-  abuse or damage animals, humans or ecosystems. Those restrictions are now
-  licence terms, where the earlier text called them requests.
-- The licence files name Free Eco Association and FreEco.ai Contributors.
-  The OpenFang copyright notice, which MIT and Apache-2.0 require us to keep,
-  moved to the new `THIRD_PARTY_NOTICES.md`, together with the notices of the
-  bundled dashboard libraries and fonts.
-- The product is called FreEco.ai Ethical AI Agentic OS throughout docs, agent
-  prompts, crate descriptions and user-facing text. Upstream names (FangHub,
-  RightNow) are gone.
-- The Python SDK is packaged with `sdk/python/pyproject.toml` instead of
-  `setup.py`: version 1.0.2, the shipped module names `freeco_ai_sdk` and
-  `freeco_ai_client`, the licence file, and the project URL. It now needs
-  Python 3.9 or newer (it said 3.8): the build backend it needs, setuptools
-  77 or newer, does not run on Python 3.8.
-- The npm package `@freeco/sdk` points at this repository instead of
-  `github.com/freeco/freeco`.
-- `docs/openapi.yaml` reports version 1.0.2 instead of 0.6.9.
-
-### Removed
-
-- The Buy Me a Coffee button, the RightNow logo and `.github/FUNDING.yml`
-  (its Sponsors account does not exist).
-- The remaining OpenFang code: the legacy `OPENFANG_*` environment variable
-  fallbacks, the `OPENFANG_VAULT_KEY` fallback, and the one-time migration of
-  `~/.openfang` and `openfang.db`. No install still needs them.
-- `sdk/python/setup.py`, replaced by `pyproject.toml`.
-
-### Fixed
 
 - `docs/skill-development.md` imported a `SkillHandler` class that does not
   exist in the Python SDK. The example now uses the real `Agent`,
