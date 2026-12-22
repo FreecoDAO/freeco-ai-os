@@ -3,7 +3,7 @@ name = "freeco-migrate"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Migration engine for importing from other agent frameworks into Freeco"
+description = "Migration engine for importing from other agent frameworks into FreEco.ai"
 
 [dependencies]
 freeco-types = { path = "../freeco-types" }

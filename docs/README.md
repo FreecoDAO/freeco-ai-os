@@ -29,7 +29,7 @@ Welcome to the FreEco.ai documentation. FreEco.ai is the open-source Agent Opera
 |-------|-------------|
 | [Channel Adapters](channel-adapters.md) | 40 messaging channels -- setup, configuration, custom adapters |
 | [LLM Providers](providers.md) | 20 providers, 51 models, 23 aliases -- setup and model routing |
-| [Skills](skill-development.md) | 67 bundled skills, custom skill development, FangHub marketplace |
+| [Skills](skill-development.md) | 67 bundled skills, custom skill development, FreEco.ai Marketplace |
 | [MCP & A2A](mcp-a2a.md) | Model Context Protocol and Agent-to-Agent protocol integration |
 
 ## Reference

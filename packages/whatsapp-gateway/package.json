@@ -1,7 +1,7 @@
 {
   "name": "@freeco/whatsapp-gateway",
   "version": "0.1.0",
-  "description": "WhatsApp Web gateway for Freeco — QR code login, bidirectional messaging via Baileys",
+  "description": "WhatsApp Web gateway for FreEco.ai — QR code login, bidirectional messaging via Baileys",
   "bin": {
     "freeco-whatsapp-gateway": "./index.js"
   },

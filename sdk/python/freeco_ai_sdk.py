@@ -1,5 +1,5 @@
 """
-Freeco Python SDK — helper library for writing Python agents.
+FreEco.ai Python SDK — helper library for writing Python agents.
 
 Usage:
 
@@ -29,7 +29,7 @@ from typing import Callable, Optional, Dict, Any
 
 
 def read_input() -> Dict[str, Any]:
-    """Read the input JSON from stdin (sent by the Freeco kernel)."""
+    """Read the input JSON from stdin (sent by the FreEco.ai kernel)."""
     line = sys.stdin.readline().strip()
     if not line:
         # Fallback: check environment variables
@@ -45,7 +45,7 @@ def read_input() -> Dict[str, Any]:
 
 
 def respond(text: str, metadata: Optional[Dict[str, Any]] = None) -> None:
-    """Send a response back to the Freeco kernel via stdout."""
+    """Send a response back to the FreEco.ai kernel via stdout."""
     response = {"type": "response", "text": text}
     if metadata:
         response["metadata"] = metadata
@@ -53,7 +53,7 @@ def respond(text: str, metadata: Optional[Dict[str, Any]] = None) -> None:
 
 
 def log(message: str, level: str = "info") -> None:
-    """Log a message to stderr (visible in Freeco daemon logs)."""
+    """Log a message to stderr (visible in FreEco.ai daemon logs)."""
     print(f"[{level.upper()}] {message}", file=sys.stderr, flush=True)
 
 
@@ -131,7 +131,7 @@ class Agent:
 
 # Convenience: if this file is run directly, show usage
 if __name__ == "__main__":
-    print("Freeco Python SDK")
+    print("FreEco.ai Python SDK")
     print("====================")
     print()
     print("Import this module in your agent scripts:")

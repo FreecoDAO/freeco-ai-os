@@ -3,7 +3,7 @@ name = "freeco-wire"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Freeco Protocol (OFP) — agent-to-agent networking"
+description = "FreEco.ai wire protocol (OFP) — agent-to-agent networking"
 
 [dependencies]
 freeco-types = { path = "../freeco-types" }

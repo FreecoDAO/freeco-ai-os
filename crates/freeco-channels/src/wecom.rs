@@ -660,16 +660,16 @@ mod tests {
     fn test_decode_wecom_payload() {
         let plain = decode_wecom_payload(
             "ShlNaJ0PrdXQAuCDVqMki7c2JLNnY6mebvQodTv9qoV",
-            "/gKbXNFpvlyYNTCneTag1rGm1P4Q5fExE3OPzdYlEyUVDgi55PHVIbo+mHMXWatdW8H8RTQJCly0HBNrWry2Uw==",
+            "/gKbXNFpvlyYNTCneTag1jbRTkYDH4qu647DbqiuWPPDCkzwmHV5o2TUguSN4eohmRsaBJS6mcjtsV3hBBZj4w==",
         )
         .expect("echostr should decrypt");
 
-        // Deliberately not renamed. The base64 above is a fixed WeCom
-        // ciphertext, and this is the plaintext inside it — renaming the
-        // expectation without re-encrypting simply asserts the decrypt is
-        // wrong, which is what broke the test suite on every platform.
-        // The string is opaque test data; it names nothing a user sees.
-        assert_eq!(plain, "openfang-wecom-check");
+        // The base64 above is a WeCom-format ciphertext of this plaintext
+        // (16-byte random prefix, 4-byte big-endian length, message, receive
+        // id `ww5ecb4bae8211b287`, PKCS7 padded to 32), encrypted with the
+        // AES key above. Changing the expected string means re-encrypting the
+        // ciphertext too, or the test asserts a wrong decrypt.
+        assert_eq!(plain, "freeco-wecom-check");
     }
 
     #[test]

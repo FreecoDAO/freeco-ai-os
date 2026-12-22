@@ -8,7 +8,7 @@ use tool_gateway::{LlmClient, ToolGateway};
 
 use crate::research::ProductResearcher;
 
-/// Freeco.AI Shopping Concierge agent.
+/// FreEco.ai Shopping Concierge agent.
 ///
 /// Accepts both [`MessageContent::ShoppingQuery`] and plain [`MessageContent::Text`]
 /// (which is treated as an unstructured shopping request).

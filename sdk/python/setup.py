@@ -3,7 +3,7 @@ from setuptools import setup
 setup(
     name="freeco",
     version="0.1.0",
-    description="Official Python client for the Freeco Agent OS REST API",
+    description="Official Python client for the FreEco.ai OS REST API",
     py_modules=["freeco_sdk", "freeco_client"],
     python_requires=">=3.8",
     classifiers=[

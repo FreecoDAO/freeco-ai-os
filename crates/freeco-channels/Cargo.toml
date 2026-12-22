@@ -3,7 +3,7 @@ name = "freeco-channels"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Channel Bridge Layer — pluggable messaging integrations for Freeco"
+description = "Channel Bridge Layer — pluggable messaging integrations for FreEco.ai"
 
 [dependencies]
 freeco-types = { path = "../freeco-types" }

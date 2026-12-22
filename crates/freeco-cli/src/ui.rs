@@ -42,13 +42,9 @@ pub fn error(msg: &str) {
 // New themed output helpers
 // ---------------------------------------------------------------------------
 
-/// Brand banner: ">> Freeco Agent OS"
+/// Brand banner: ">> FreEco.ai"
 pub fn banner() {
-    println!(
-        "  {} {}",
-        ">>".bright_cyan().bold(),
-        "Freeco Agent OS".bold()
-    );
+    println!("  {} {}", ">>".bright_cyan().bold(), "FreEco.ai".bold());
     println!("     {}", "The open-source agent operating system".dimmed());
 }
 

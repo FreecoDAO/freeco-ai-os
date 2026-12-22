@@ -1,6 +1,6 @@
 # FreEco.ai installer for Windows
-# Usage: iwr -useb https://www.freeco.ai/install.ps1 | iex
-#   or:  powershell -c "irm https://www.freeco.ai/install.ps1 | iex"
+# Usage: irm https://raw.githubusercontent.com/FreecoDAO/freeco-ai-os/main/scripts/install.ps1 | iex
+#   or:  powershell -c "irm https://raw.githubusercontent.com/FreecoDAO/freeco-ai-os/main/scripts/install.ps1 | iex"
 #
 # Flags (via environment variables):
 #   $env:FREECO_AI_INSTALL_DIR = custom install directory

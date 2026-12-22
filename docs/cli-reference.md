@@ -581,7 +581,7 @@ Loads skills from `~/.freeco-ai/skills/` plus bundled skills compiled into the b
 
 ### freeco-ai skill install
 
-Install a skill from a local directory, git URL, or FangHub marketplace.
+Install a skill from a local directory, git URL, or FreEco.ai Marketplace.
 
 ```
 freeco-ai skill install <SOURCE>
@@ -591,12 +591,12 @@ freeco-ai skill install <SOURCE>
 
 | Argument | Description |
 |---|---|
-| `<SOURCE>` | Skill name (FangHub), local directory path, or git URL. |
+| `<SOURCE>` | Skill name (FreEco.ai Marketplace), local directory path, or git URL. |
 
 **Behavior:**
 
 - **Local directory:** Looks for `skill.toml` in the directory. If not found, checks for OpenClaw-format skills (SKILL.md with YAML frontmatter) and auto-converts them.
-- **Remote (FangHub):** Fetches and installs from the FangHub marketplace. Skills pass through SHA256 verification and prompt injection scanning.
+- **Remote (FreEco.ai Marketplace):** Fetches and installs from the FreEco.ai Marketplace. Skills pass through SHA256 verification and prompt injection scanning.
 
 **Example:**
 
@@ -604,7 +604,7 @@ freeco-ai skill install <SOURCE>
 # Install from local directory
 freeco-ai skill install ./my-skill/
 
-# Install from FangHub
+# Install from the FreEco.ai Marketplace
 freeco-ai skill install web-search
 
 # Install an OpenClaw-format skill
@@ -637,7 +637,7 @@ freeco-ai skill remove web-search
 
 ### freeco-ai skill search
 
-Search the FangHub marketplace for skills.
+Search the FreEco.ai Marketplace for skills.
 
 ```
 freeco-ai skill search <QUERY>
@@ -1229,7 +1229,7 @@ freeco trigger delete <TRIGGER_ID>
 ### Skill management
 
 ```bash
-# Search FangHub
+# Search the FreEco.ai Marketplace
 freeco-ai skill search "code review"
 
 # Install a skill
