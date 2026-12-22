@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- No dashboard button worked in v1.0.1, so the sign-in prompt could not be
+  skipped and no password could be set. The page's script policy had
+  dropped `'unsafe-eval'`, which the bundled Alpine.js needs to run its
+  handlers. It is back, with a test that fails if it is removed again.
+- On Windows the desktop app flashed console windows every few seconds:
+  scheduled service backups and service-hand health checks started
+  `podman` without `CREATE_NO_WINDOW`. Both now start it without a window.
 - The update check in the dashboard and Settings, the desktop updater, the
   install scripts and the docs pointed at the old repository
   `FreecoDAO/freeco-ai`, which GitHub now forwards to the archived open fork
