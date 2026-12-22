@@ -3,7 +3,7 @@ name = "freeco-memory"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Memory substrate for the Freeco Agent OS"
+description = "Memory substrate for the FreEco.ai OS"
 
 [features]
 default = ["http-memory"]

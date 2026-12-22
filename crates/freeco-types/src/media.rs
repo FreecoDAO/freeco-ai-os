@@ -84,7 +84,7 @@ pub struct MediaConfig {
     /// `audio_provider` semantics ("openai" or "groq" still selects which
     /// `*_API_KEY` env var is used for the Authorization header).
     ///
-    /// Closes <https://github.com/FreecoDAO/freeco-ai/issues/1051>.
+    /// Historical reference: issue 1051 in the former FreecoDAO/freeco-ai repository.
     ///
     /// Example:
     /// ```toml
@@ -137,7 +137,7 @@ pub struct MediaConfig {
     /// header is still built from `OPENAI_API_KEY` (local services
     /// usually accept any non-empty bearer token).
     ///
-    /// Closes <https://github.com/FreecoDAO/freeco-ai/issues/1051>.
+    /// Historical reference: issue 1051 in the former FreecoDAO/freeco-ai repository.
     #[serde(default)]
     pub tts_openai_base_url: Option<String>,
 
@@ -149,7 +149,7 @@ pub struct MediaConfig {
     /// gateway. The `xi-api-key` header still comes from
     /// `ELEVENLABS_API_KEY`.
     ///
-    /// Closes <https://github.com/FreecoDAO/freeco-ai/issues/1051>.
+    /// Historical reference: issue 1051 in the former FreecoDAO/freeco-ai repository.
     #[serde(default)]
     pub tts_elevenlabs_base_url: Option<String>,
 
@@ -162,7 +162,7 @@ pub struct MediaConfig {
     /// format. The Authorization header is still built from
     /// `OPENAI_API_KEY`.
     ///
-    /// Closes <https://github.com/FreecoDAO/freeco-ai/issues/1051>.
+    /// Historical reference: issue 1051 in the former FreecoDAO/freeco-ai repository.
     #[serde(default)]
     pub image_gen_base_url: Option<String>,
 

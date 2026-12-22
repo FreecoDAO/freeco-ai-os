@@ -3,7 +3,8 @@
 //! Stores secrets in `~/.freeco-ai/vault.enc`, with the master key sourced from
 //! the OS keyring (Windows Credential Manager / macOS Keychain / Linux Secret Service)
 //! or the `FREECO_AI_VAULT_KEY` env var for headless/CI environments. The
-//! legacy `OPENFANG_VAULT_KEY` remains a fallback for existing deployments.
+//! pre-FreEco `OPENFANG_VAULT_KEY` is still read as a fallback, only so that an
+//! install made before the FreEco.ai rename can open its existing vault.
 
 use crate::{ExtensionError, ExtensionResult};
 use aes_gcm::aead::{rand_core::RngCore, Aead, KeyInit, OsRng};
@@ -26,6 +27,9 @@ const KEYRING_SERVICE: &str = "freeco-vault";
 const KEYRING_USER: &str = "master-key";
 /// Env var fallback for vault key.
 const VAULT_KEY_ENV: &str = "FREECO_AI_VAULT_KEY";
+/// Pre-FreEco (OpenFang) name of [`VAULT_KEY_ENV`]. Exists only to migrate
+/// installs made before the FreEco.ai rename: without it, an old headless
+/// install could no longer decrypt its vault.
 const LEGACY_VAULT_KEY_ENV: &str = "OPENFANG_VAULT_KEY";
 /// Salt length for Argon2.
 const SALT_LEN: usize = 16;

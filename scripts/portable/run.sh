@@ -9,9 +9,6 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export FREECO_AI_HOME="$ROOT/data"
 export FREECO_AI_LISTEN="${FREECO_AI_LISTEN:-127.0.0.1:4200}"
-# Keep legacy home resolution aligned so upgraded installations continue to
-# write into this portable bundle.
-export OPENFANG_HOME="$FREECO_AI_HOME"
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"

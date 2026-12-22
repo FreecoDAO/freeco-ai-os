@@ -1,7 +1,7 @@
 {
   "name": "@freeco/sdk",
   "version": "0.1.0",
-  "description": "Official JavaScript/TypeScript client for the Freeco Agent OS REST API",
+  "description": "Official JavaScript/TypeScript client for the FreEco.ai OS REST API",
   "main": "index.js",
   "types": "index.d.ts",
   "keywords": ["freeco", "agent", "ai", "llm", "sdk"],

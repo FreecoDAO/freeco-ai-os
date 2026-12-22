@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Vulnerability reports were directed to the upstream OpenFang developer's
+  address in `SECURITY.md` and `docs/security.md`. They now go to the
+  project's own address.
+- The release notes and the Windows install hint told users to pipe
+  `https://www.freeco.ai` into a shell. That domain currently serves a
+  parked-domain page. Both now use the install scripts from this repository.
+
+### Changed
+
+- The licence files name Free Eco Association and FreEco.ai Contributors.
+  The OpenFang copyright notice, which MIT and Apache-2.0 require us to keep,
+  moved to the new `THIRD_PARTY_NOTICES.md`, together with the notices of the
+  bundled dashboard libraries and fonts.
+- New `SUSTAINABILITY.md`: the project's sustainability commitments. It is
+  not a licence term and adds no restriction to MIT or Apache-2.0.
+- The product is called FreEco.ai throughout docs, agent prompts, crate
+  descriptions and user-facing text. Upstream names (FangHub, RightNow) are
+  gone.
+
+### Removed
+
+- The Buy Me a Coffee button, the RightNow logo and `.github/FUNDING.yml`
+  (its Sponsors account does not exist).
+- The legacy `OPENFANG_*` environment variable fallbacks. Only the one-time
+  migration of `~/.openfang` / `openfang.db` and the `OPENFANG_VAULT_KEY`
+  fallback remain, so installs from before the rename keep their data and
+  vault.
+
 ### Fixed
 
 - The update check in the dashboard and Settings, the desktop updater, the

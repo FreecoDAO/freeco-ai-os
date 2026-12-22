@@ -1315,9 +1315,7 @@ fn save_config(state: &mut State) {
         }
     };
 
-    let freeco_dir = if let Ok(h) =
-        std::env::var("FREECO_AI_HOME").or_else(|_| std::env::var("OPENFANG_HOME"))
-    {
+    let freeco_dir = if let Ok(h) = std::env::var("FREECO_AI_HOME") {
         PathBuf::from(h)
     } else {
         match dirs::home_dir() {
@@ -1364,8 +1362,8 @@ complex_threshold = 500
     };
 
     let config = format!(
-        r#"# Freeco Agent OS configuration
-# See https://github.com/FreecoDAO/freeco-ai for documentation
+        r#"# FreEco.ai configuration
+# See https://github.com/FreecoDAO/freeco-ai-os for documentation
 
 api_listen = "127.0.0.1:4200"
 

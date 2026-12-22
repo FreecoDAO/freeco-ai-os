@@ -81,7 +81,7 @@ const AFTER_HELP: &str = "\
   3. freeco-ai chat              Start chatting!
 
 \x1b[1;36mMore:\x1b[0m
-  Docs:       https://github.com/FreecoDAO/freeco-ai
+  Docs:       https://github.com/FreecoDAO/freeco-ai-os
   Dashboard:  http://127.0.0.1:4200/ (when daemon is running)";
 
 /// FreEco.ai — the open-source Agent Operating System.
@@ -344,7 +344,7 @@ enum MigrateSourceArg {
 
 #[derive(Subcommand)]
 enum SkillCommands {
-    /// Install a skill from FangHub or a local directory.
+    /// Install a skill from the FreEco.ai Marketplace or a local directory.
     Install {
         /// Skill name, local path, or git URL.
         source: String,
@@ -356,7 +356,7 @@ enum SkillCommands {
         /// Skill name.
         name: String,
     },
-    /// Search FangHub for skills.
+    /// Search the FreEco.ai Marketplace for skills.
     Search {
         /// Search query.
         query: String,
@@ -1523,8 +1523,8 @@ fn write_config_if_missing(
         ui::check_ok(&format!("Config already exists: {}", config_path.display()));
     } else {
         let default_config = format!(
-            r#"# FreEco.ai Agent OS configuration
-# See https://github.com/FreecoDAO/freeco-ai for documentation
+            r#"# FreEco.ai configuration
+# See https://github.com/FreecoDAO/freeco-ai-os for documentation
 
 # For Docker, change to "0.0.0.0:4200" or set FREECO_AI_LISTEN env var.
 api_listen = "127.0.0.1:4200"
@@ -1633,10 +1633,8 @@ fn read_api_key() -> Option<String> {
             }
         }
     }
-    // 2. Fall back to the canonical or legacy API-key environment variable.
-    if let Ok(key) =
-        std::env::var("FREECO_AI_API_KEY").or_else(|_| std::env::var("OPENFANG_API_KEY"))
-    {
+    // 2. Fall back to the API-key environment variable.
+    if let Ok(key) = std::env::var("FREECO_AI_API_KEY") {
         let key = key.trim().to_string();
         if !key.is_empty() {
             return Some(key);
@@ -2286,8 +2284,8 @@ fn cmd_doctor(json: bool, repair: bool) {
             if answer.is_empty() || answer.starts_with('y') || answer.starts_with('Y') {
                 let (provider, api_key_env, model) = detect_best_provider();
                 let default_config = format!(
-                    r#"# FreEco.ai Agent OS configuration
-# See https://github.com/FreecoDAO/freeco-ai for documentation
+                    r#"# FreEco.ai configuration
+# See https://github.com/FreecoDAO/freeco-ai-os for documentation
 
 # For Docker, change to "0.0.0.0:4200" or set FREECO_AI_LISTEN env var.
 api_listen = "127.0.0.1:4200"
@@ -3732,8 +3730,8 @@ fn cmd_skill_install(source: &str) {
         );
         notify_daemon_skill_reload();
     } else {
-        // Remote install from FangHub
-        println!("Installing {source} from FangHub...");
+        // Remote install from the FreEco.ai Marketplace
+        println!("Installing {source} from the FreEco.ai Marketplace...");
         let rt = tokio::runtime::Runtime::new().unwrap();
         let client = freeco_skills::marketplace::MarketplaceClient::new(
             freeco_skills::marketplace::MarketplaceConfig::default(),

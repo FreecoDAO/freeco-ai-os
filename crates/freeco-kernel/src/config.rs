@@ -341,30 +341,30 @@ fn lenient_extract_bindings(root_value: &mut toml::Value) {
 
 /// Get the default config file path.
 ///
-/// Respects `FREECO_AI_HOME` (or legacy `OPENFANG_HOME`) environment variables.
+/// Respects the `FREECO_AI_HOME` environment variable.
 pub fn default_config_path() -> PathBuf {
     freeco_ai_home().join("config.toml")
 }
 
 /// Get the FreEco.ai home directory.
 ///
-/// Priority: `FREECO_AI_HOME` > legacy `OPENFANG_HOME` > `~/.freeco-ai`.
+/// Priority: `FREECO_AI_HOME` > `~/.freeco-ai`.
 ///
 /// `FRECO_AI_HOME` was also read here. No release ever set it, so nothing
 /// could have been using it; it was a misspelling of the new variable being
 /// carried as though it were history.
 ///
 /// On first use, an existing legacy `~/.openfang` directory is renamed to the
-/// new location. Renaming is atomic on a single filesystem and preserves
+/// new location. This migration exists only to carry pre-FreEco (OpenFang)
+/// installs over; nothing new is ever written to the old paths.
+///
+/// Renaming is atomic on a single filesystem and preserves
 /// credentials, databases, permissions, and daemon state. If it cannot be
 /// renamed, the legacy directory remains in use rather than risking data loss.
 /// If an earlier command already created `~/.freeco-ai`, non-conflicting legacy
 /// entries are moved individually so setup data is not stranded in the old home.
 pub fn freeco_ai_home() -> PathBuf {
     if let Ok(home) = std::env::var("FREECO_AI_HOME") {
-        return PathBuf::from(home);
-    }
-    if let Ok(home) = std::env::var("OPENFANG_HOME") {
         return PathBuf::from(home);
     }
 
@@ -403,6 +403,8 @@ pub fn freeco_ai_home() -> PathBuf {
         .clone()
 }
 
+/// Moves entries of a pre-FreEco `~/.openfang` into an existing `~/.freeco-ai`.
+/// Exists only to migrate installs made before the FreEco.ai rename.
 fn migrate_legacy_home_contents(legacy_home: &Path, freeco_home: &Path) {
     let Ok(entries) = std::fs::read_dir(legacy_home) else {
         return;
@@ -433,6 +435,8 @@ fn migrate_legacy_home_contents(legacy_home: &Path, freeco_home: &Path) {
     }
 }
 
+/// Renames a pre-FreEco `data/openfang.db` to `data/freeco.db`. Exists only to
+/// migrate installs made before the FreEco.ai rename.
 fn migrate_legacy_database(freeco_home: &Path) {
     let legacy_database = freeco_home.join("data").join("openfang.db");
     let current_database = freeco_home.join("data").join("freeco.db");

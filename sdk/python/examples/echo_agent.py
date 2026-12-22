@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Example Freeco agent: echoes back messages with a friendly greeting."""
+"""Example FreEco.ai agent: echoes back messages with a friendly greeting."""
 
 import sys
 import os

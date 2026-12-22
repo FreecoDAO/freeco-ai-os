@@ -1,5 +1,5 @@
 /**
- * @freeco/sdk — Official JavaScript client for the Freeco Agent OS REST API.
+ * @freeco/sdk — Official JavaScript client for the FreEco.ai OS REST API.
  *
  * Usage:
  *   const { Freeco } = require("@freeco/sdk");
@@ -28,7 +28,7 @@ class FreecoError extends Error {
 
 class Freeco {
   /**
-   * @param {string} baseUrl - Freeco server URL (e.g. "http://localhost:3000")
+   * @param {string} baseUrl - FreEco.ai server URL (e.g. "http://localhost:3000")
    * @param {object} [opts]
    * @param {Record<string, string>} [opts.headers] - Extra headers for every request
    */

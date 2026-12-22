@@ -487,7 +487,6 @@ print(json.dumps({"text": result.text, "model": "mlx-community/parakeet-tdt-0.6b
 /// Explicit opt-in for local Parakeet MLX transcription.
 fn parakeet_mlx_enabled() -> bool {
     std::env::var("FREECO_AI_ENABLE_PARAKEET_MLX").is_ok()
-        || std::env::var("OPENFANG_ENABLE_PARAKEET_MLX").is_ok()
 }
 
 /// The transcription provider to use when `[media].local_only` is in effect.

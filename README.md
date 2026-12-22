@@ -218,7 +218,7 @@ Responsibilities:
 * Security
 * Local execution
 
-FreEco.ai inherits the mature Agentic OS foundation of Freeco, including its 16 security levels and ethical ecological operating principles. This makes the runtime suitable for trusted autonomous execution, responsible agent behavior, and secure multi-edition deployment.
+FreEco.ai is built on a mature Agentic OS foundation with 16 security levels and ethical ecological operating principles. This makes the runtime suitable for trusted autonomous execution, responsible agent behavior, and secure multi-edition deployment.
 
 FRE.ECO adds:
 
@@ -242,7 +242,7 @@ FreEco.ai is the single binary foundation. FRE.ECO defines the product layers, e
 * Cloud services receive only authenticated and authorized requests.
 * Docker containers are used only where appropriate in server infrastructure.
 * The local FreEco.ai binary is configured securely for the selected edition and use case.
-* The system follows the 16 security levels and Ethical Ecological guidelines inherited from the Freeco Agentic OS foundation.
+* The system follows the 16 security levels and Ethical Ecological guidelines inherited from the FreEco.ai OS foundation.
 
 ## Planned: Self-Contained Isolation Layer
 
@@ -372,7 +372,7 @@ On Windows without the MSVC Build Tools, see [Building on Windows](docs/building
 
 ```bash
 git clone https://github.com/FreecoDAO/freeco-ai-os.git
-cd freeco-ai
+cd freeco-ai-os
 cargo build --release -p freeco-ai-cli
 ./target/release/freeco-ai init         # creates ~/.freeco-ai/config.toml
 export GROQ_API_KEY=gsk_...             # or ANTHROPIC_API_KEY / OPENAI_API_KEY
@@ -403,7 +403,7 @@ You can also import skills from [ClawHub](https://clawhub.ai), which are staged 
 
 ## Hands: Agents That Actually Do Things
 
-<p align="center"><em>"Traditional agents wait for you to type. Freeco.ai makes AI work for you, your business, Community, Charity. Hands work <strong>for</strong> you."</em></p>
+<p align="center"><em>"Traditional agents wait for you to type. FreEco.ai makes AI work for you, your business, Community, Charity. Hands work <strong>for</strong> you."</em></p>
 
 **Hands** are FreEco.ai's core innovation. Pre-built autonomous capability packages that run independently, on schedules, without you having to prompt them. This is not a chatbot. This is an agent that wakes up at 6 AM, researches your competitors, builds a knowledge graph, scores the findings, and delivers a report to your Telegram before you've had coffee.
 
@@ -444,14 +444,14 @@ freeco-ai hand pause lead
 freeco-ai hand list
 ```
 
-**Build your own.** Define a `HAND.toml` with tools, settings, and a system prompt. Publish to FangHub.
+**Build your own.** Define a `HAND.toml` with tools, settings, and a system prompt. Publish to the FreEco.ai Marketplace.
 
 ---
 
 ## FreEco.ai vs The Landscape
 
 <p align="center">
-  <img src="public/assets/freeco-vs-claws.png" width="600" alt="FreEco.ai vs OpenClaw vs ZeroClaw" />
+  <img src="public/assets/freeco-ai-vs-claws.png" width="600" alt="FreEco.ai vs OpenClaw vs ZeroClaw" />
 </p>
 
 ### Benchmarks: Measured, Not Marketed
@@ -579,7 +579,7 @@ freeco-api         140+ REST/WS/SSE endpoints, OpenAI-compatible API, dashboard
 freeco-channels    40 messaging adapters with rate limiting, DM/group policies
 freeco-memory      SQLite persistence, vector embeddings, canonical sessions, compaction
 freeco-types       Core types, taint tracking, Ed25519 manifest signing, model catalog
-freeco-skills      67 bundled skills, SKILL.md parser, FangHub marketplace
+freeco-skills      67 bundled skills, SKILL.md parser, FreEco.ai Marketplace
 freeco-hands       7 autonomous Hands, HAND.toml parser, lifecycle management
 freeco-extensions  25 MCP templates, AES-256-GCM credential vault, OAuth2 PKCE
 freeco-wire        OFP P2P protocol with HMAC-SHA256 mutual authentication
@@ -828,6 +828,12 @@ To report a security vulnerability, email **freeco.ch@proton.me**. We take all r
 
 ## License
 
+FreEco.ai is dual-licensed under the [MIT License](LICENSE-MIT) and the
+[Apache License 2.0](LICENSE-APACHE). Third-party and inherited material, and
+the notices that must travel with it, are listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The project's sustainability
+commitments are described in [SUSTAINABILITY.md](SUSTAINABILITY.md).
+
 This repository retains its Apache-2.0 and MIT notices for inherited and
 third-party material. Free Eco-owned product materials are subject to the
 scope and review requirements in
@@ -850,17 +856,18 @@ any paid distribution.
 ## Built by FreEco.ai for the Earth and Free Eco People
 
 <p align="center">
-  <a href="https://www.freeco.ai/">
-    <img src="public/assets/rightnow-logo.webp" width="60" alt="RightNow Logo" />
+  <a href="https://freeco.ai/">
+    <img src="public/assets/freeco-ai-logo.png" width="60" alt="FreEco.ai Logo" />
   </a>
 </p>
 
 <p align="center">
-  FreEco.ai 
-<p align="center">
-  <a href="https://www.freeco.ai/">Website</a> &bull;
+  FreEco.ai &bull; Free Eco Association
+</p>
 
-  <a href="https://www.buymeacoffee.com/FreecoDAO/freeco-ai-os" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" style="height: 60px !important;width: 217px !important;" ></a>
+<p align="center">
+  <a href="https://freeco.ai/">Website</a> &bull;
+  <a href="https://github.com/FreecoDAO/freeco-ai-os">GitHub</a>
 </p>
 
 ---

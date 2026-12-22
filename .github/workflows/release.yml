@@ -216,7 +216,7 @@ jobs:
 
             **CLI (Linux/macOS)**:
             ```bash
-            curl -sSf https://www.freeco.ai | sh
+            curl -fsSL https://raw.githubusercontent.com/FreecoDAO/freeco-ai-os/main/scripts/install.sh | sh
             ```
 
             **Docker**:

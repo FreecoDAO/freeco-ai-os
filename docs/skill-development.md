@@ -1,6 +1,6 @@
 # Skill Development
 
-Skills are pluggable tool bundles that extend agent capabilities in FreEco.ai. A skill packages one or more tools with their implementation, letting agents do things that built-in tools do not cover. This guide covers skill creation, the manifest format, Python and WASM runtimes, publishing to FangHub, and CLI management.
+Skills are pluggable tool bundles that extend agent capabilities in FreEco.ai. A skill packages one or more tools with their implementation, letting agents do things that built-in tools do not cover. This guide covers skill creation, the manifest format, Python and WASM runtimes, publishing to the FreEco.ai Marketplace, and CLI management.
 
 ## Table of Contents
 
@@ -10,7 +10,7 @@ Skills are pluggable tool bundles that extend agent capabilities in FreEco.ai. A
 - [WASM Skills](#wasm-skills)
 - [Skill Requirements](#skill-requirements)
 - [Installing Skills](#installing-skills)
-- [Publishing to FangHub](#publishing-to-fanghub)
+- [Publishing to the FreEco.ai Marketplace](#publishing-to-the-freecoai-marketplace)
 - [CLI Commands](#cli-commands)
 - [OpenClaw Compatibility](#openclaw-compatibility)
 - [Best Practices](#best-practices)
@@ -136,7 +136,7 @@ capabilities = ["NetConnect(*)"]
 | `description` | string | No | Human-readable description |
 | `author` | string | No | Author name or organization |
 | `license` | string | No | License identifier (e.g., `"MIT"`, `"Apache-2.0"`) |
-| `tags` | array | No | Tags for discovery on FangHub |
+| `tags` | array | No | Tags for discovery on the FreEco.ai Marketplace |
 
 #### [runtime] -- Execution Configuration
 
@@ -379,13 +379,13 @@ freeco-ai skill install /path/to/my-skill
 
 This reads the `skill.toml`, validates the manifest, and copies the skill to `~/.freeco-ai/skills/my-skill/`.
 
-### From FangHub
+### From the FreEco.ai Marketplace
 
 ```bash
 freeco-ai skill install web-summarizer
 ```
 
-This downloads the skill from the FangHub marketplace registry.
+This downloads the skill from the FreEco.ai Marketplace registry.
 
 ### From a Git Repository
 
@@ -419,9 +419,9 @@ freeco-ai skill remove web-summarizer
 
 ---
 
-## Publishing to FangHub
+## Publishing to the FreEco.ai Marketplace
 
-FangHub is the community skill marketplace for FreEco.ai.
+The FreEco.ai Marketplace is the community skill marketplace for FreEco.ai.
 
 ### Preparing Your Skill
 
@@ -435,7 +435,7 @@ freeco-ai skill install /path/to/my-skill
 # Spawn an agent with the skill's tools and test them
 ```
 
-### Searching FangHub
+### Searching the FreEco.ai Marketplace
 
 ```bash
 freeco-ai skill search "web scraping"
@@ -448,22 +448,22 @@ Skills matching "web scraping":
 
   web-summarizer (42 stars)
     Summarizes any web page into bullet points
-    https://fanghub.dev/skills/web-summarizer
+    https://github.com/freeco-skills/web-summarizer
 
   page-scraper (28 stars)
     Extract structured data from web pages
-    https://fanghub.dev/skills/page-scraper
+    https://github.com/freeco-skills/page-scraper
 ```
 
 ### Publishing
 
-Publishing to FangHub will be available via:
+Publishing to the FreEco.ai Marketplace will be available via:
 
 ```bash
 freeco-ai skill publish
 ```
 
-This validates the manifest, packages the skill, and uploads it to the FangHub registry.
+This validates the manifest, packages the skill, and uploads it to the FreEco.ai Marketplace registry.
 
 ---
 
@@ -472,7 +472,7 @@ This validates the manifest, packages the skill, and uploads it to the FangHub r
 ### Full Skill Command Reference
 
 ```bash
-# Install a skill (local directory, FangHub name, or git URL)
+# Install a skill (local directory, FreEco.ai Marketplace name, or git URL)
 freeco-ai skill install <source>
 
 # List all installed skills
@@ -481,7 +481,7 @@ freeco-ai skill list
 # Remove an installed skill
 freeco-ai skill remove <name>
 
-# Search FangHub for skills
+# Search the FreEco.ai Marketplace for skills
 freeco-ai skill search <query>
 
 # Create a new skill scaffold (interactive)

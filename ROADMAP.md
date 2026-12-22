@@ -1057,6 +1057,7 @@ Open:
 
 ## Unreleased
 
+- ✅ FreEco.ai naming everywhere; OpenFang/RightNow remains, donation button and legacy env fallbacks removed; licence notices moved to THIRD_PARTY_NOTICES.md; SUSTAINABILITY.md added.
 - ✅ Update checks, installers and docs point at `FreecoDAO/freeco-ai-os`, so installs see v1.0.1 and later.
 
 ## Planned — containers, users, local and cloud
