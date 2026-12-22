@@ -1057,6 +1057,7 @@ Open:
 
 ## Unreleased
 
+- ✅ Dashboard buttons work again (sign-in prompt can be skipped or a password set), and the desktop app no longer flashes console windows on Windows.
 - ✅ Update checks, installers and docs point at `FreecoDAO/freeco-ai-os`, so installs see v1.0.1 and later.
 
 ## Planned — containers, users, local and cloud
