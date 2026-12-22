@@ -9,7 +9,7 @@ use tool_gateway::{clients::llm::ChatMessage, LlmClient};
 
 use crate::classifier::{classify_intent_heuristic, classify_intent_llm, Intent};
 
-/// FreEco.ai CEO Secretary agent (OpenClaw).
+/// FreEco.ai CEO Secretary agent.
 ///
 /// Acts as the **supervisor** in the multi-agent graph:
 /// - Shopping queries → forwarded to `shopping_agent_id`
@@ -64,7 +64,7 @@ impl Agent for SecretaryAgent {
     }
 
     fn name(&self) -> &str {
-        "Freeco CEO Secretary (OpenClaw)"
+        "Freeco CEO Secretary"
     }
 
     fn capabilities(&self) -> Vec<Capability> {
