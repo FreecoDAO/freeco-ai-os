@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "freeco-ai"
+version = "1.0.2"
+description = "Optional Python helpers for FreEco.ai: a REST API client and a helper for Python-subprocess agents"
+readme = "README.md"
+requires-python = ">=3.9"
+# LICENSE.md here is a copy of the repository's root LICENSE.md (setuptools
+# only packages licence files inside the project directory). CI checks that
+# the two are identical.
+license = "LicenseRef-FreEco-Ethical-1.0"
+license-files = ["LICENSE.md"]
+authors = [{ name = "Free Eco Association and FreEco.ai Contributors" }]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+]
+
+[project.urls]
+Homepage = "https://github.com/FreecoDAO/freeco-ai-os"
+Source = "https://github.com/FreecoDAO/freeco-ai-os"
+Issues = "https://github.com/FreecoDAO/freeco-ai-os/issues"
+
+[tool.setuptools]
+py-modules = ["freeco_ai_sdk", "freeco_ai_client"]

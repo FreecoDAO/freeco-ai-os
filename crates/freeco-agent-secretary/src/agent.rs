@@ -9,7 +9,7 @@ use tool_gateway::{clients::llm::ChatMessage, LlmClient};
 
 use crate::classifier::{classify_intent_heuristic, classify_intent_llm, Intent};
 
-/// Freeco.AI CEO Secretary agent (OpenClaw).
+/// FreEco.ai CEO Secretary agent.
 ///
 /// Acts as the **supervisor** in the multi-agent graph:
 /// - Shopping queries → forwarded to `shopping_agent_id`
@@ -64,7 +64,7 @@ impl Agent for SecretaryAgent {
     }
 
     fn name(&self) -> &str {
-        "Freeco CEO Secretary (OpenClaw)"
+        "Freeco CEO Secretary"
     }
 
     fn capabilities(&self) -> Vec<Capability> {
@@ -133,9 +133,9 @@ impl Agent for SecretaryAgent {
             Intent::Memo | Intent::General => {
                 // Handle inline with a brief LLM reply
                 let system = if intent == Intent::Memo {
-                    "You are Freeco.AI CEO Secretary. Help with memo and calendar requests. Be concise."
+                    "You are FreEco.ai CEO Secretary. Help with memo and calendar requests. Be concise."
                 } else {
-                    "You are Freeco.AI CEO Secretary for Swiss sustainable living. Answer briefly and helpfully."
+                    "You are FreEco.ai CEO Secretary for Swiss sustainable living. Answer briefly and helpfully."
                 };
                 let messages = vec![ChatMessage::system(system), ChatMessage::user(&text)];
                 let resp = self

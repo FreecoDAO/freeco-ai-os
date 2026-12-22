@@ -5182,7 +5182,7 @@ pub async fn list_skills(State(state): State<Arc<AppState>>) -> impl IntoRespons
     Json(serde_json::json!({ "skills": skills, "total": skills.len() }))
 }
 
-/// POST /api/skills/install — Install a skill from FangHub (GitHub).
+/// POST /api/skills/install — Install a skill from the FreEco.ai Marketplace (GitHub).
 pub async fn install_skill(
     State(state): State<Arc<AppState>>,
     Json(req): Json<SkillInstallRequest>,
@@ -5370,7 +5370,7 @@ pub async fn audit_append(
     )
 }
 
-/// GET /api/marketplace/search — Search the FangHub marketplace.
+/// GET /api/marketplace/search — Search the FreEco.ai Marketplace.
 pub async fn marketplace_search(
     Query(params): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
@@ -9214,7 +9214,7 @@ pub async fn a2a_agent_card(State(state): State<Arc<AppState>>) -> impl IntoResp
     } else {
         let card = serde_json::json!({
             "name": "freeco",
-            "description": "Freeco Agent OS — no agents spawned yet",
+            "description": "FreEco.ai — no agents spawned yet",
             "url": format!("{base_url}/a2a"),
             "version": "0.1.0",
             "capabilities": { "streaming": true },

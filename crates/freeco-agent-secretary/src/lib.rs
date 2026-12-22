@@ -1,6 +1,6 @@
 //! # agent-secretary
 //!
-//! Freeco.AI CEO Secretary agent (OpenClaw).
+//! FreEco.ai CEO Secretary agent.
 //!
 //! The Secretary is the **primary entry point** for user requests.  It:
 //! 1. Classifies incoming text using LLM (with a fast keyword heuristic

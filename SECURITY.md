@@ -2,9 +2,14 @@
 
 ## Supported Versions
 
-| Version | Supported          |
-|---------|--------------------|
-| 0.3.x   | :white_check_mark: |
+Only the latest release published on
+[GitHub Releases](https://github.com/FreecoDAO/freeco-ai-os/releases/latest)
+receives security fixes.
+
+| Version        | Supported          |
+|----------------|--------------------|
+| latest 1.x     | :white_check_mark: |
+| older releases | :x:                |
 
 ## Reporting a Vulnerability
 
@@ -14,7 +19,7 @@ If you discover a security vulnerability in FreEco.ai, please report it responsi
 
 ### How to Report
 
-1. Email: **jaber@rightnowai.co**
+1. Email: **freeco.ch@proton.me**
 2. Include:
    - Description of the vulnerability
    - Steps to reproduce

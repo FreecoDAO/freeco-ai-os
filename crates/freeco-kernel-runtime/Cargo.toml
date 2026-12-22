@@ -2,8 +2,9 @@
 name = "freeco-kernel-runtime"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
-description = "Agent runtime and execution environment for Freeco"
+license-file.workspace = true
+publish.workspace = true
+description = "Agent runtime and execution environment for FreEco.ai"
 
 [dependencies]
 freeco-types = { path = "../freeco-types" }

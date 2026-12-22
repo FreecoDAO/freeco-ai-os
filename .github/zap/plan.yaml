@@ -1,0 +1,71 @@
+# ZAP automation framework plan for .github/workflows/ethicalcheck.yml.
+# Paths are inside the ZAP container, where the checkout is /zap/wrk.
+# Reference: https://www.zaproxy.org/docs/automate/automation-framework/
+
+env:
+  contexts:
+    - name: freeco
+      urls:
+        - http://127.0.0.1:4200
+      includePaths:
+        - "http://127.0.0.1:4200.*"
+      # The daemon runs without auth for the scan, so an active-scan request
+      # to these routes really acts: freezing the system makes every later
+      # agent request return 503, and DELETE /api/agents/{id} kills the agent
+      # being scanned. Leave them out so the rest of the scan tests the real
+      # handlers. GET /api/agents/{id} is excluded along with the DELETE.
+      excludePaths:
+        - 'http://127\.0\.0\.1:4200/api/system/.*'
+        - 'http://127\.0\.0\.1:4200/api/agents/[^/?]+(\?.*)?$'
+  parameters:
+    failOnError: true
+    failOnWarning: false
+    progressToStdout: true
+
+jobs:
+  # Import every route in the spec so ZAP knows what to scan.
+  - type: openapi
+    parameters:
+      apiFile: /zap/wrk/docs/openapi.yaml
+      targetUrl: http://127.0.0.1:4200
+      context: freeco
+
+  - type: passiveScan-wait
+    parameters:
+      maxDuration: 10
+
+  - type: activeScan
+    parameters:
+      context: freeco
+      maxScanDurationInMins: 45
+
+  - type: passiveScan-wait
+    parameters:
+      maxDuration: 10
+
+  # Reports are written before exitStatus so they exist even when it fails.
+  - type: report
+    parameters:
+      template: sarif-json
+      reportDir: /zap/wrk/zap-out
+      reportFile: zap.sarif.json
+      reportTitle: FreEco.ai ZAP API scan
+
+  - type: report
+    parameters:
+      template: traditional-html
+      reportDir: /zap/wrk/zap-out
+      reportFile: zap.html
+      reportTitle: FreEco.ai ZAP API scan
+
+  - type: report
+    parameters:
+      template: traditional-json
+      reportDir: /zap/wrk/zap-out
+      reportFile: zap.json
+
+  # High-risk alerts fail the run; medium-risk alerts are warnings.
+  - type: exitStatus
+    parameters:
+      errorLevel: High
+      warnLevel: Medium

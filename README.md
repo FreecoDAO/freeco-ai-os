@@ -6,6 +6,10 @@
 <h3 align="center">The Sustainable Ethical Agentic Operating System</h3>
 
 <p align="center">
+  <a href="LICENSE.md"><img src="https://img.shields.io/static/v1?label=FreEco%20Ethical%20Licence%201.0&message=HL3-CL-ECO-EXTR-FFD-MIL-SV%20%2B%20animal%20protection&labelColor=5e2751&color=bc8c3d" alt="Licence: FreEco Ethical Licence 1.0 (Hippocratic License 3.0 CL-ECO-EXTR-FFD-MIL-SV plus animal protection)" /></a>
+</p>
+
+<p align="center">
   FreEco.ai product materials are distributed through authorized Free Eco Association channels.<br/>
   <strong>One binary. Battle-tested. Agents that work for you, your business, and your family.</strong>
 </p>
@@ -22,7 +26,7 @@ Instead of building a traditional cloud-first marketplace, FRE.ECO will first de
 
 At the core of the system is **FreEco.ai**, which ships as a **single binary** that you configure for your use case. The same runtime can be assembled into different product experiences depending on the target audience.
 
-FreEco.ai is a mature, reliable and secure open-source Agentic OS with **16 security levels** and **Ethical Ecological guidelines**, serving the **OpenClaw** agentic community. It gives FRE.ECO a strong, trusted and extensible AI operating base for secure local execution, agent orchestration and responsible ecosystem growth.
+FreEco.ai is a mature, reliable and secure ethical source Agentic OS with **16 security levels** and **Ethical Ecological guidelines**. It gives FRE.ECO a strong, trusted and extensible AI operating base for secure local execution, agent orchestration and responsible ecosystem growth.
 
 The four supported assembly types are:
 
@@ -218,7 +222,7 @@ Responsibilities:
 * Security
 * Local execution
 
-FreEco.ai inherits the mature Agentic OS foundation of Freeco, including its 16 security levels and ethical ecological operating principles. This makes the runtime suitable for trusted autonomous execution, responsible agent behavior, and secure multi-edition deployment.
+FreEco.ai is built on a mature Agentic OS foundation with 16 security levels and ethical ecological operating principles. This makes the runtime suitable for trusted autonomous execution, responsible agent behavior, and secure multi-edition deployment.
 
 FRE.ECO adds:
 
@@ -242,7 +246,7 @@ FreEco.ai is the single binary foundation. FRE.ECO defines the product layers, e
 * Cloud services receive only authenticated and authorized requests.
 * Docker containers are used only where appropriate in server infrastructure.
 * The local FreEco.ai binary is configured securely for the selected edition and use case.
-* The system follows the 16 security levels and Ethical Ecological guidelines inherited from the Freeco Agentic OS foundation.
+* The system follows the 16 security levels and Ethical Ecological guidelines inherited from the FreEco.ai Ethical AI Agentic OS foundation.
 
 ## Planned: Self-Contained Isolation Layer
 
@@ -279,8 +283,9 @@ Create a sovereign, AI-native, privacy-first economic operating environment wher
 
 FreEco.ai paid product distributions are available only after membership or
 customer entitlement verification and acceptance of the final commercial
-agreement. Contact Free Eco Association for authorized access. Public
-open-source materials and their existing licenses remain identified in
+agreement. Contact Free Eco Association for authorized access. The
+licence of the public source code is described in [LICENSE.md](LICENSE.md);
+inherited materials and their existing licenses remain identified in
 [COPYRIGHT_AND_PRODUCT_SCOPE.md](COPYRIGHT_AND_PRODUCT_SCOPE.md).
 
 > Choose a **desktop installer** for your operating system. The
@@ -339,7 +344,7 @@ available, so no such image is offered as a download.
 
 ## What is FreEco.ai?
 
-FreEco.ai is a SUSTAINABLE ETHICAL **open-source Agent Operating System**. Not a chatbot framework. Not a Python wrapper around an LLM. Not a "multi-agent orchestrator." A full operating system for autonomous agents, with ethical and structural enhancements for personal use, business, family and kids.
+FreEco.ai is a SUSTAINABLE, **ethical source Agent Operating System**. Not a chatbot framework. Not a Python wrapper around an LLM. Not a "multi-agent orchestrator." A full operating system for autonomous agents, with ethical and structural enhancements for personal use, business, family and kids.
 
 Traditional agent frameworks wait for you to type something. FreEco.ai runs **autonomous agents that work for you**: on schedules, 24/7, building knowledge graphs, monitoring targets, generating leads, managing your social media, and reporting results to your dashboard.
 
@@ -372,7 +377,7 @@ On Windows without the MSVC Build Tools, see [Building on Windows](docs/building
 
 ```bash
 git clone https://github.com/FreecoDAO/freeco-ai-os.git
-cd freeco-ai
+cd freeco-ai-os
 cargo build --release -p freeco-ai-cli
 ./target/release/freeco-ai init         # creates ~/.freeco-ai/config.toml
 export GROQ_API_KEY=gsk_...             # or ANTHROPIC_API_KEY / OPENAI_API_KEY
@@ -403,7 +408,7 @@ You can also import skills from [ClawHub](https://clawhub.ai), which are staged 
 
 ## Hands: Agents That Actually Do Things
 
-<p align="center"><em>"Traditional agents wait for you to type. Freeco.ai makes AI work for you, your business, Community, Charity. Hands work <strong>for</strong> you."</em></p>
+<p align="center"><em>"Traditional agents wait for you to type. FreEco.ai makes AI work for you, your business, Community, Charity. Hands work <strong>for</strong> you."</em></p>
 
 **Hands** are FreEco.ai's core innovation. Pre-built autonomous capability packages that run independently, on schedules, without you having to prompt them. This is not a chatbot. This is an agent that wakes up at 6 AM, researches your competitors, builds a knowledge graph, scores the findings, and delivers a report to your Telegram before you've had coffee.
 
@@ -444,14 +449,14 @@ freeco-ai hand pause lead
 freeco-ai hand list
 ```
 
-**Build your own.** Define a `HAND.toml` with tools, settings, and a system prompt. Publish to FangHub.
+**Build your own.** Define a `HAND.toml` with tools, settings, and a system prompt. Publish to the FreEco.ai Marketplace.
 
 ---
 
 ## FreEco.ai vs The Landscape
 
 <p align="center">
-  <img src="public/assets/freeco-vs-claws.png" width="600" alt="FreEco.ai vs OpenClaw vs ZeroClaw" />
+  <img src="public/assets/freeco-ai-vs-claws.png" width="600" alt="FreEco.ai vs OpenClaw vs ZeroClaw" />
 </p>
 
 ### Benchmarks: Measured, Not Marketed
@@ -539,7 +544,7 @@ AutoGen    ███████████░░░░░░░░░░░░
 | **Audit Trail** | **Merkle hash-chain** | Logs | Logs | Tracing | Logs | Checkpoints |
 | **Cold Start** | **<200ms** | ~6s | ~10ms | ~3s | ~4s | ~2.5s |
 | **Install Size** | **~32 MB** | ~500 MB | ~8.8 MB | ~100 MB | ~200 MB | ~150 MB |
-| **License** | MIT | MIT | MIT | MIT | Apache 2.0 | MIT |
+| **License** | FreEco Ethical Licence 1.0 (ethical source) | MIT | MIT | MIT | Apache 2.0 | MIT |
 
 ---
 
@@ -579,7 +584,7 @@ freeco-api         140+ REST/WS/SSE endpoints, OpenAI-compatible API, dashboard
 freeco-channels    40 messaging adapters with rate limiting, DM/group policies
 freeco-memory      SQLite persistence, vector embeddings, canonical sessions, compaction
 freeco-types       Core types, taint tracking, Ed25519 manifest signing, model catalog
-freeco-skills      67 bundled skills, SKILL.md parser, FangHub marketplace
+freeco-skills      67 bundled skills, SKILL.md parser, FreEco.ai Marketplace
 freeco-hands       7 autonomous Hands, HAND.toml parser, lifecycle management
 freeco-extensions  25 MCP templates, AES-256-GCM credential vault, OAuth2 PKCE
 freeco-wire        OFP P2P protocol with HMAC-SHA256 mutual authentication
@@ -828,6 +833,24 @@ To report a security vulnerability, email **freeco.ch@proton.me**. We take all r
 
 ## License
 
+FreEco.ai is licensed under the [FreEco Ethical Licence 1.0](LICENSE.md). It is
+a modified version of the Hippocratic License 3.0 (modules CL, ECO, EXTR, FFD,
+MIL and SV) by the Organization for Ethical Source, used under CC BY 4.0, with
+an added animal-protection condition. The licence lets anyone use, change and
+share the software, on condition that it is not used to kill, harm, abuse or
+exploit people or non-human animals, or to damage ecosystems. Derivative works
+must carry the same licence. [SUSTAINABILITY.md](SUSTAINABILITY.md) explains
+the licence's ethical aim in plain language.
+
+This is an ethical source licence, not an Open Source Initiative (OSI)
+approved licence: its use restrictions are deliberate.
+
+Releases up to and including 1.0.2 were published under MIT OR Apache-2.0 and
+stay available under those terms. The portions derived from OpenFang and other
+third-party material keep their own licences ([LICENSE-MIT](LICENSE-MIT),
+[LICENSE-APACHE](LICENSE-APACHE)); the notices that must travel with them are
+listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
 This repository retains its Apache-2.0 and MIT notices for inherited and
 third-party material. Free Eco-owned product materials are subject to the
 scope and review requirements in
@@ -850,17 +873,18 @@ any paid distribution.
 ## Built by FreEco.ai for the Earth and Free Eco People
 
 <p align="center">
-  <a href="https://www.freeco.ai/">
-    <img src="public/assets/rightnow-logo.webp" width="60" alt="RightNow Logo" />
+  <a href="https://freeco.ai/">
+    <img src="public/assets/freeco-ai-logo.png" width="60" alt="FreEco.ai Logo" />
   </a>
 </p>
 
 <p align="center">
-  FreEco.ai 
-<p align="center">
-  <a href="https://www.freeco.ai/">Website</a> &bull;
+  FreEco.ai &bull; Free Eco Association
+</p>
 
-  <a href="https://www.buymeacoffee.com/FreecoDAO/freeco-ai-os" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" style="height: 60px !important;width: 217px !important;" ></a>
+<p align="center">
+  <a href="https://freeco.ai/">Website</a> &bull;
+  <a href="https://github.com/FreecoDAO/freeco-ai-os">GitHub</a>
 </p>
 
 ---

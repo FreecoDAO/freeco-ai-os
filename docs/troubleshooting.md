@@ -106,7 +106,7 @@ rm ~/.config/fish/conf.d/freeco-ai.fish
 ### Docker container won't start
 
 **Common causes**:
-- No API key provided: `docker run -e GROQ_API_KEY=... ghcr.io/freecoda/freeco-ai`
+- No API key provided: `docker run -e GROQ_API_KEY=... ghcr.io/freecodao/freeco-ai-os`
 - Port already in use: change the port mapping `-p 3001:4200`
 - Permission denied on volume mount: check directory permissions
 
@@ -126,7 +126,7 @@ docker run --rm \
   --add-host=host.docker.internal:host-gateway \
   -e OLLAMA_HOST=http://host.docker.internal:11434 \
   -p 4200:4200 \
-  ghcr.io/freedao/freeco:latest
+  ghcr.io/freecodao/freeco-ai-os:latest
 ```
 
 Verify the bridge works:
@@ -141,7 +141,7 @@ For Docker Compose use `extra_hosts:`:
 ```yaml
 services:
   freeco:
-    image: ghcr.io/freedao/freeco:latest
+    image: ghcr.io/freecodao/freeco-ai-os:latest
     ports:
       - "4200:4200"
     extra_hosts:
@@ -155,14 +155,14 @@ connection refused or DNS lookup errors.
 
 ### Curl-equipped reference image
 
-The default `ghcr.io/freedao/freeco` image does not ship `curl`, so
+The default `ghcr.io/freecodao/freeco-ai-os` image does not ship `curl`, so
 `docker exec freeco curl ...` returns `exec: curl: not found`. If you need
 in-container probes for healthchecks or egress verification, build a thin
 overlay image:
 
 ```dockerfile
 # Dockerfile.curl
-FROM ghcr.io/freedao/freeco:latest
+FROM ghcr.io/freecodao/freeco-ai-os:latest
 USER root
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
@@ -554,7 +554,7 @@ Yes. Each agent can use a different provider via its manifest `[model]` section.
 cd freeco && git pull && cargo install --path crates/freeco-cli
 
 # Docker
-docker pull ghcr.io/freecoda/freeco-ai:latest
+docker pull ghcr.io/freecodao/freeco-ai-os:latest
 ```
 
 ### Can agents talk to each other?
@@ -648,7 +648,7 @@ The `freeco-kernel` crate assembles everything, but you can use individual crate
 
 Re-run the install script to get the latest release:
 ```bash
-curl -fsSL https://freeco.ai/install | sh
+curl -fsSL https://raw.githubusercontent.com/FreecoDAO/freeco-ai-os/main/scripts/install.sh | sh
 ```
 Or build from source:
 ```bash
@@ -662,7 +662,7 @@ cargo build --release -p freeco-cli
 docker run -d --name freeco \
   -e GROQ_API_KEY=your_key_here \
   -p 4200:4200 \
-  ghcr.io/freedao/freeco:latest
+  ghcr.io/freecodao/freeco-ai-os:latest
 ```
 
 To reach a host LLM (Ollama, vLLM, whisper.cpp) from inside the container,

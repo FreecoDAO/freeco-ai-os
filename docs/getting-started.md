@@ -54,7 +54,7 @@ Or build from source:
 
 ```bash
 git clone https://github.com/FreecoDAO/freeco-ai-os.git
-cd freeco-ai
+cd freeco-ai-os
 cargo install --path crates/freeco-cli --bin freeco-ai
 ```
 
@@ -76,7 +76,7 @@ Or use Docker Compose:
 
 ```bash
 git clone https://github.com/FreecoDAO/freeco-ai-os.git
-cd freeco-ai
+cd freeco-ai-os
 # Set your API keys in environment or .env file
 docker compose up -d
 ```
@@ -386,7 +386,7 @@ freeco-ai trigger delete <id>           # Delete a trigger
 
 freeco-ai skill install <source>        # Install a skill
 freeco-ai skill list                    # List installed skills
-freeco-ai skill search <query>          # Search FangHub
+freeco-ai skill search <query>          # Search the FreEco.ai Marketplace
 freeco-ai skill create                  # Scaffold a new skill
 
 freeco-ai channel list                  # List channel status

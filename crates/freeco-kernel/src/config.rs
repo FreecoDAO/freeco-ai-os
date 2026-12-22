@@ -341,111 +341,34 @@ fn lenient_extract_bindings(root_value: &mut toml::Value) {
 
 /// Get the default config file path.
 ///
-/// Respects `FREECO_AI_HOME` (or legacy `OPENFANG_HOME`) environment variables.
+/// Respects the `FREECO_AI_HOME` environment variable.
 pub fn default_config_path() -> PathBuf {
     freeco_ai_home().join("config.toml")
 }
 
 /// Get the FreEco.ai home directory.
 ///
-/// Priority: `FREECO_AI_HOME` > legacy `OPENFANG_HOME` > `~/.freeco-ai`.
+/// Priority: `FREECO_AI_HOME` > `~/.freeco-ai`.
 ///
 /// `FRECO_AI_HOME` was also read here. No release ever set it, so nothing
 /// could have been using it; it was a misspelling of the new variable being
 /// carried as though it were history.
 ///
-/// On first use, an existing legacy `~/.openfang` directory is renamed to the
-/// new location. Renaming is atomic on a single filesystem and preserves
-/// credentials, databases, permissions, and daemon state. If it cannot be
-/// renamed, the legacy directory remains in use rather than risking data loss.
-/// If an earlier command already created `~/.freeco-ai`, non-conflicting legacy
-/// entries are moved individually so setup data is not stranded in the old home.
 pub fn freeco_ai_home() -> PathBuf {
     if let Ok(home) = std::env::var("FREECO_AI_HOME") {
         return PathBuf::from(home);
     }
-    if let Ok(home) = std::env::var("OPENFANG_HOME") {
-        return PathBuf::from(home);
-    }
 
-    // The migration below renames a directory, merges its contents and
-    // upgrades a database. That must happen once per process, not once per
-    // call: this function has 21 call sites and several of them are HTTP route
-    // handlers, which run concurrently on the async runtime. Without this
-    // guard, two requests arriving together can both observe the legacy
-    // directory, both attempt the rename, and both walk the merge — racing on
-    // the user's only copy of their data.
-    //
-    // Caching the resolved path also stops a "where is my home directory"
-    // accessor from touching the filesystem on every lookup.
+    // Resolved once per process: this accessor has many call sites,
+    // several of them concurrent HTTP route handlers.
     static RESOLVED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     RESOLVED
         .get_or_init(|| {
-            let home = dirs::home_dir().unwrap_or_else(std::env::temp_dir);
-            let freeco_home = home.join(".freeco-ai");
-            let legacy_home = home.join(".openfang");
-
-            // Keep using the directory that holds the data rather than starting
-            // empty somewhere else. A failed rename is normal on Windows when
-            // the daemon already has the database open.
-            if !freeco_home.exists()
-                && legacy_home.exists()
-                && std::fs::rename(&legacy_home, &freeco_home).is_err()
-            {
-                return legacy_home;
-            }
-            if freeco_home.is_dir() && legacy_home.is_dir() {
-                migrate_legacy_home_contents(&legacy_home, &freeco_home);
-            }
-            migrate_legacy_database(&freeco_home);
-            freeco_home
+            dirs::home_dir()
+                .unwrap_or_else(std::env::temp_dir)
+                .join(".freeco-ai")
         })
         .clone()
-}
-
-fn migrate_legacy_home_contents(legacy_home: &Path, freeco_home: &Path) {
-    let Ok(entries) = std::fs::read_dir(legacy_home) else {
-        return;
-    };
-
-    for entry in entries.flatten() {
-        let source = entry.path();
-        let destination = freeco_home.join(entry.file_name());
-        if destination.exists() {
-            continue;
-        }
-
-        if let Err(error) = std::fs::rename(&source, &destination) {
-            tracing::warn!(
-                source = %source.display(),
-                destination = %destination.display(),
-                %error,
-                "Could not migrate legacy FreEco.ai home entry"
-            );
-        }
-    }
-
-    if std::fs::read_dir(legacy_home)
-        .ok()
-        .is_some_and(|mut entries| entries.next().is_none())
-    {
-        let _ = std::fs::remove_dir(legacy_home);
-    }
-}
-
-fn migrate_legacy_database(freeco_home: &Path) {
-    let legacy_database = freeco_home.join("data").join("openfang.db");
-    let current_database = freeco_home.join("data").join("freeco.db");
-    if legacy_database.is_file() && !current_database.exists() {
-        if let Err(error) = std::fs::rename(&legacy_database, &current_database) {
-            tracing::warn!(
-                source = %legacy_database.display(),
-                destination = %current_database.display(),
-                %error,
-                "Could not rename legacy database during FreEco.ai migration"
-            );
-        }
-    }
 }
 
 #[cfg(test)]
@@ -463,64 +386,6 @@ mod tests {
     fn test_load_config_missing_file() {
         let config = load_config(Some(Path::new("/nonexistent/config.toml")));
         assert_eq!(config.log_level, "info");
-    }
-
-    #[test]
-    fn test_migrate_legacy_home_contents_preserves_existing_new_entries() {
-        let temp = tempfile::tempdir().unwrap();
-        let legacy = temp.path().join(".openfang");
-        let current = temp.path().join(".freeco-ai");
-        std::fs::create_dir_all(&legacy).unwrap();
-        std::fs::create_dir_all(&current).unwrap();
-        std::fs::write(legacy.join("config.toml"), "log_level = \"debug\"\n").unwrap();
-        std::fs::write(legacy.join("legacy-only"), "migrate me").unwrap();
-        std::fs::write(current.join("config.toml"), "log_level = \"info\"\n").unwrap();
-
-        migrate_legacy_home_contents(&legacy, &current);
-
-        assert_eq!(
-            std::fs::read_to_string(current.join("config.toml")).unwrap(),
-            "log_level = \"info\"\n"
-        );
-        assert_eq!(
-            std::fs::read_to_string(current.join("legacy-only")).unwrap(),
-            "migrate me"
-        );
-        assert!(legacy.join("config.toml").exists());
-    }
-
-    #[test]
-    fn test_migrate_legacy_home_contents_moves_stranded_config() {
-        let temp = tempfile::tempdir().unwrap();
-        let legacy = temp.path().join(".openfang");
-        let current = temp.path().join(".freeco-ai");
-        std::fs::create_dir_all(&legacy).unwrap();
-        std::fs::create_dir_all(&current).unwrap();
-        std::fs::write(legacy.join("config.toml"), "log_level = \"debug\"\n").unwrap();
-
-        migrate_legacy_home_contents(&legacy, &current);
-
-        assert_eq!(
-            std::fs::read_to_string(current.join("config.toml")).unwrap(),
-            "log_level = \"debug\"\n"
-        );
-        assert!(!legacy.exists());
-    }
-
-    #[test]
-    fn test_migrate_legacy_database_renames_only_when_needed() {
-        let temp = tempfile::tempdir().unwrap();
-        let data_dir = temp.path().join("data");
-        std::fs::create_dir_all(&data_dir).unwrap();
-        std::fs::write(data_dir.join("openfang.db"), "legacy").unwrap();
-
-        migrate_legacy_database(temp.path());
-
-        assert!(!data_dir.join("openfang.db").exists());
-        assert_eq!(
-            std::fs::read_to_string(data_dir.join("freeco.db")).unwrap(),
-            "legacy"
-        );
     }
 
     #[test]

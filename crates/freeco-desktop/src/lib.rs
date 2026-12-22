@@ -1,4 +1,4 @@
-//! Freeco Desktop — Native Tauri 2.0 wrapper for the Freeco Agent OS.
+//! FreEco.ai Desktop — Native Tauri 2.0 wrapper for FreEco.ai.
 //!
 //! Boots the kernel + embedded API server, then opens a native window pointing
 //! at the WebUI. Includes system tray, single-instance enforcement, native OS

@@ -1057,6 +1057,7 @@ Open:
 
 ## Shipped in v1.0.2
 
+- ✅ FreEco.ai naming everywhere; OpenFang/RightNow remains, donation button and legacy env fallbacks removed; licence notices moved to THIRD_PARTY_NOTICES.md; SUSTAINABILITY.md added.
 - ✅ Dashboard buttons work again (sign-in prompt can be skipped or a password set), and the desktop app no longer flashes console windows on Windows.
 - ✅ Update checks, installers and docs point at `FreecoDAO/freeco-ai-os`, so installs see v1.0.1 and later.
 
@@ -1068,6 +1069,17 @@ Open:
 - 🟨 The emergency stop closes its remaining gaps. Backup models and the provider test call obey it. Processes in FreEco's labelled sandbox containers and Claude Code calls inside their container are killed. The WhatsApp gateway is stopped, held back while the stop is on, and started again on release. New controls: CLI `freeco-ai estop` (it works with the daemon down) and `freeco-ai resume`, the stop's state in `freeco-ai status`, and the desktop shortcut Ctrl+Shift+Alt+S. Chat shows a stopped agent as paused, with how to resume it. `approvals list` reads the API's shape, `/api/assistant` names the Ethical Concierge, and the default model reaches the shipped Concierge at boot.
 - 🟨 Review fixes: "Revoke all for this conversation" works from the dashboard, engage and release of the emergency stop are serialised, missed cron jobs move forward before the stop is released, and the approval prompt's "Pause" is renamed "Emergency STOP" because it denies the waiting requests.
 - 🟨 Second review fixes for the emergency stop: two clippy errors fixed, a WhatsApp gateway started at the moment of STOP comes back on release, sandboxes are cleared in parallel, and `freeco-ai estop` waits 60 s and checks whether the stop is already on before it kills the daemon. Still to do: a Linux clippy run for the unix-only code.
+- 🟨 **FreEco Ethical Licence 1.0** (`LICENSE.md`): Hippocratic License 3.0
+  with CL, ECO, EXTR, FFD, MIL and SV plus an animal-protection condition,
+  replacing MIT OR Apache-2.0 from the release after 1.0.2; every licence
+  statement updated; a working ZAP API scan (freeze and single-agent routes
+  excluded); the Python SDK packaged with `pyproject.toml` (Python 3.9+).
+  Still open: legal review of the licence text, and consent (or a CLA) from
+  the other contributors for their post-fork code before the next release.
+- 🟨 SDK examples work: the Python and JavaScript examples read the new
+  agent's id from `agent_id` (what creating an agent returns) and use port
+  4200; a CI test runs the Python examples against a stub daemon. Still to
+  do: run the JavaScript examples against the stub (CI only checks syntax).
 
 ## Planned — containers, users, local and cloud
 
