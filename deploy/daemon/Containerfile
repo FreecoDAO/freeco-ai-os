@@ -73,6 +73,9 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 
 COPY --from=builder /usr/local/bin/freeco-ai /usr/local/bin/freeco-ai
 COPY --from=builder /build/agents /opt/freeco-ai/agents
+# Licence and notices travel with every copy of the software (LICENSE.md 5.1,
+# and the MIT/Apache notices for the OpenFang-derived portions).
+COPY LICENSE.md LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md /usr/share/doc/freeco-ai/
 
 # The data lives on the VM at the same path as inside the container, so the
 # paths the daemon hands to Podman for sandbox mounts are valid on the VM.
