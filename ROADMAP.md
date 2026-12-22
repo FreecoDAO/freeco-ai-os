@@ -1070,6 +1070,10 @@ Open:
   excluded); the Python SDK packaged with `pyproject.toml` (Python 3.9+).
   Still open: legal review of the licence text, and consent (or a CLA) from
   the other contributors for their post-fork code before the next release.
+- 🟨 SDK examples work: the Python and JavaScript examples read the new
+  agent's id from `agent_id` (what creating an agent returns) and use port
+  4200; a CI test runs the Python examples against a stub daemon. Still to
+  do: run the JavaScript examples against the stub (CI only checks syntax).
 
 ## Planned — containers, users, local and cloud
 

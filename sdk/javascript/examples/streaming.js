@@ -8,15 +8,15 @@
 const { Freeco } = require("../index");
 
 async function main() {
-  const client = new Freeco("http://localhost:3000");
+  const client = new Freeco("http://localhost:4200");
 
   // Create an agent
   const agent = await client.agents.create({ template: "assistant" });
-  console.log("Agent:", agent.id);
+  console.log("Agent:", agent.agent_id);
 
   // Stream the response
   console.log("\n--- Streaming response ---");
-  for await (const event of client.agents.stream(agent.id, "Tell me a short story about a robot.")) {
+  for await (const event of client.agents.stream(agent.agent_id, "Tell me a short story about a robot.")) {
     if (event.type === "text_delta" && event.delta) {
       process.stdout.write(event.delta);
     } else if (event.type === "tool_call") {
@@ -27,7 +27,7 @@ async function main() {
   }
 
   // Clean up
-  await client.agents.delete(agent.id);
+  await client.agents.delete(agent.agent_id);
 }
 
 main().catch(console.error);

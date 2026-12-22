@@ -98,6 +98,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `read_input` and `respond` API, for Python agents, and says that Python
   skills use the plain stdin/stdout protocol instead.
 - The desktop app's long description had a garbled dash character.
+- The Python and JavaScript client examples and docs read the new agent's id
+  as `id`, but creating an agent replies with `agent_id`, so the Python
+  examples crashed with a `KeyError` and the JavaScript ones sent `undefined`.
+  They now read `agent_id`, and the docs say that the agent list calls the
+  same id `id`. They also pointed at port 3000; the daemon listens on 4200.
+  A new test runs the Python examples against a stub daemon in CI, and CI
+  now checks the JavaScript SDK and its examples for syntax errors.
+- The JavaScript SDK's `package.json` now has `homepage` and `bugs` links to
+  `FreecoDAO/freeco-ai-os`.
 
 ## [1.0.2] - 2026-12-22
 

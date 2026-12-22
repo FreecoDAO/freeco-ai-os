@@ -12,7 +12,7 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from freeco_ai_client import Freeco
 
-client = Freeco("http://localhost:3000")
+client = Freeco("http://localhost:4200")
 
 # Check server health
 health = client.health()
@@ -24,12 +24,12 @@ print(f"Agents: {len(agents)}")
 
 # Create a new agent from the "assistant" template
 agent = client.agents.create(template="assistant")
-print(f"Created agent: {agent['id']}")
+print(f"Created agent: {agent['agent_id']}")
 
 # Send a message and get the full response
-reply = client.agents.message(agent["id"], "What can you help me with?")
+reply = client.agents.message(agent["agent_id"], "What can you help me with?")
 print(f"Reply: {reply}")
 
 # Clean up
-client.agents.delete(agent["id"])
+client.agents.delete(agent["agent_id"])
 print("Agent deleted.")
