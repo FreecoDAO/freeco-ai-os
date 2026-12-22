@@ -1,6 +1,6 @@
 # FreEco.ai Desktop App
 
-The FreEco.ai Desktop App is a native desktop wrapper built with [Tauri 2.0](https://v2.tauri.app/) that packages the entire FreEco.ai Agent OS into a single, installable application. Instead of running a CLI daemon and opening a browser, users get a native window with system tray integration, OS notifications, and single-instance enforcement -- all powered by the same kernel and API server that the headless deployment uses.
+The FreEco.ai Desktop App is a native desktop wrapper built with [Tauri 2.0](https://v2.tauri.app/) that packages the entire FreEco.ai Ethical AI Agentic OS into a single, installable application. Instead of running a CLI daemon and opening a browser, users get a native window with system tray integration, OS notifications, and single-instance enforcement -- all powered by the same kernel and API server that the headless deployment uses.
 
 **Crate:** `freeco-desktop`
 **Identifier:** `ai.freeco.desktop`
@@ -96,7 +96,7 @@ The system tray (defined in `src/tray.rs`) provides quick access without bringin
 | **Open Config Directory** | Opens `~/.freeco-ai/` in the OS file manager |
 | **Quit FreEco.ai** | Logs the quit event and calls `app.exit(0)` |
 
-The tray tooltip reads **"FreEco.ai Agent OS"**.
+The tray tooltip reads **"FreEco.ai Ethical AI Agentic OS"**.
 
 **Left-click on tray icon** shows the main window (same as "Show Window" menu item). This is implemented via `on_tray_icon_event` listening for `MouseButton::Left` with `MouseButtonState::Up`.
 

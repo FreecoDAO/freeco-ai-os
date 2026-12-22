@@ -3,7 +3,7 @@ FreEco.ai Python Client — REST API client for controlling FreEco.ai remotely.
 
 Usage:
 
-    from freeco_client import Freeco
+    from freeco_ai_client import Freeco
 
     client = Freeco("http://localhost:3000")
 
@@ -21,7 +21,7 @@ Usage:
             print(event["delta"], end="", flush=True)
 
 Note: This is the REST API *client* library.
-      For writing Python agents that run inside FreEco.ai, see freeco_sdk.py instead.
+      For writing Python agents that run inside FreEco.ai, see freeco_ai_sdk.py instead.
 """
 
 import json

@@ -1,10 +1,10 @@
 # FreEco.ai CLI Reference
 
-Complete command-line reference for `freeco`, the CLI tool for the FreEco.ai Agent OS.
+Complete command-line reference for `freeco`, the CLI tool for the FreEco.ai Ethical AI Agentic OS.
 
 ## Overview
 
-The `freeco` binary is the primary interface for managing the FreEco.ai Agent OS. It supports two modes of operation:
+The `freeco` binary is the primary interface for managing the FreEco.ai Ethical AI Agentic OS. It supports two modes of operation:
 
 - **Daemon mode** -- When a daemon is running (`freeco-ai start`), CLI commands communicate with it over HTTP. This is the recommended mode for production use.
 - **In-process mode** -- When no daemon is detected, commands that support it will boot an ephemeral in-process kernel. Agents spawned in this mode are not persisted and will be lost when the process exits.
@@ -126,7 +126,7 @@ freeco-ai start [--config <PATH>]
 **Output:**
 
 ```
-  FreEco.ai Agent OS v0.1.0
+  FreEco.ai Ethical AI Agentic OS v0.1.0
 
   Starting daemon...
 

@@ -1,10 +1,10 @@
 from setuptools import setup
 
 setup(
-    name="freeco",
+    name="freeco-ai",
     version="0.1.0",
-    description="Official Python client for the FreEco.ai OS REST API",
-    py_modules=["freeco_sdk", "freeco_client"],
+    description="Official Python client for the FreEco.ai Ethical AI Agentic OS REST API",
+    py_modules=["freeco_ai_sdk", "freeco_ai_client"],
     python_requires=">=3.8",
     classifiers=[
         "Programming Language :: Python :: 3",

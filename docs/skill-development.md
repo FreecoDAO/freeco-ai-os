@@ -260,11 +260,11 @@ if __name__ == "__main__":
 
 ### Using the FreEco.ai Python SDK
 
-For more advanced skills, use the Python SDK (`sdk/python/freeco_sdk.py`):
+For more advanced skills, use the Python SDK (`sdk/python/freeco_ai_sdk.py`):
 
 ```python
 #!/usr/bin/env python3
-from freeco_sdk import SkillHandler
+from freeco_ai_sdk import SkillHandler
 
 handler = SkillHandler()
 

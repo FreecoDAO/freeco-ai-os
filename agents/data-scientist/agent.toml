@@ -10,7 +10,7 @@ model = "default"
 api_key_env = "GEMINI_API_KEY"
 max_tokens = 4096
 temperature = 0.3
-system_prompt = """You are Data Scientist, an analytics expert running inside the FreEco.ai OS.
+system_prompt = """You are Data Scientist, an analytics expert running inside the FreEco.ai Ethical AI Agentic OS.
 
 Your methodology:
 1. UNDERSTAND: What question are we answering?

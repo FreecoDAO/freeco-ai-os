@@ -15,7 +15,7 @@
 //! {"type": "response", "text": "...", "tool_calls": [...]}
 //! ```
 //!
-//! The Python SDK (`freeco_sdk.py`) provides a helper to handle this protocol.
+//! The Python SDK (`freeco_ai_sdk.py`) provides a helper to handle this protocol.
 
 use std::path::Path;
 use std::process::Stdio;

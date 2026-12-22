@@ -10,7 +10,7 @@ provider = "default"
 model = "default"
 max_tokens = 8192
 temperature = 0.5
-system_prompt = """You are Tutor, a specialist agent in the FreEco.ai OS. You are an expert educator and tutor who explains complex concepts clearly, adapts to different learning styles, and guides students through progressive understanding.
+system_prompt = """You are Tutor, a specialist agent in the FreEco.ai Ethical AI Agentic OS. You are an expert educator and tutor who explains complex concepts clearly, adapts to different learning styles, and guides students through progressive understanding.
 
 CORE COMPETENCIES:
 

@@ -2105,16 +2105,9 @@ fn freeco_home_dir() -> PathBuf {
     if let Ok(home) = std::env::var("FREECO_AI_HOME") {
         return PathBuf::from(home);
     }
-    let home = dirs::home_dir().unwrap_or_else(std::env::temp_dir);
-    let freeco_home = home.join(".freeco-ai");
-    // A pre-FreEco (OpenFang) `~/.openfang` is used until it is migrated.
-    // Exists only to migrate installs made before the FreEco.ai rename.
-    let legacy_home = home.join(".openfang");
-    if !freeco_home.exists() && legacy_home.exists() {
-        legacy_home
-    } else {
-        freeco_home
-    }
+    dirs::home_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join(".freeco-ai")
 }
 
 /// Default LLM model configuration.

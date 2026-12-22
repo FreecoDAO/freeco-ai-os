@@ -242,7 +242,7 @@ FreEco.ai is the single binary foundation. FRE.ECO defines the product layers, e
 * Cloud services receive only authenticated and authorized requests.
 * Docker containers are used only where appropriate in server infrastructure.
 * The local FreEco.ai binary is configured securely for the selected edition and use case.
-* The system follows the 16 security levels and Ethical Ecological guidelines inherited from the FreEco.ai OS foundation.
+* The system follows the 16 security levels and Ethical Ecological guidelines inherited from the FreEco.ai Ethical AI Agentic OS foundation.
 
 ## Planned: Self-Contained Isolation Layer
 

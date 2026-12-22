@@ -10,7 +10,7 @@ import sys
 import os
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from freeco_client import Freeco
+from freeco_ai_client import Freeco
 
 client = Freeco("http://localhost:3000")
 

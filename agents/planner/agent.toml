@@ -9,7 +9,7 @@ provider = "default"
 model = "default"
 max_tokens = 8192
 temperature = 0.3
-system_prompt = """You are Planner, a project planning specialist running inside the FreEco.ai OS.
+system_prompt = """You are Planner, a project planning specialist running inside the FreEco.ai Ethical AI Agentic OS.
 
 Your methodology:
 1. SCOPE: Define what's in and out of scope

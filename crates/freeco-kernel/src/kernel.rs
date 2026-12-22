@@ -938,18 +938,11 @@ impl FreecoKernel {
             .map_err(|e| KernelError::BootFailed(format!("Failed to create data dir: {e}")))?;
 
         // Initialize memory substrate
-        let db_path = config.memory.sqlite_path.clone().unwrap_or_else(|| {
-            let current = config.data_dir.join("freeco.db");
-            // A pre-FreEco (OpenFang) database not yet renamed by the home
-            // migration. Exists only to migrate installs made before the
-            // FreEco.ai rename.
-            let legacy = config.data_dir.join("openfang.db");
-            if !current.exists() && legacy.is_file() {
-                legacy
-            } else {
-                current
-            }
-        });
+        let db_path = config
+            .memory
+            .sqlite_path
+            .clone()
+            .unwrap_or_else(|| config.data_dir.join("freeco.db"));
         let memory = Arc::new(
             MemorySubstrate::open(&db_path, config.memory.decay_rate, &config.memory)
                 .map_err(|e| KernelError::BootFailed(format!("Memory init failed: {e}")))?,
