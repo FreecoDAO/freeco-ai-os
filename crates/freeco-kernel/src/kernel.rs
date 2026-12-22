@@ -896,19 +896,14 @@ impl FreecoKernel {
         // misspelling of the new name being carried as though it were history,
         // and supporting it means a typo in someone's Docker config silently
         // works on one machine and not the next.
-        if let Ok(listen) =
-            std::env::var("FREECO_AI_LISTEN").or_else(|_| std::env::var("OPENFANG_LISTEN"))
-        {
+        if let Ok(listen) = std::env::var("FREECO_AI_LISTEN") {
             config.api_listen = listen;
         }
 
         // FREECO_AI_API_KEY sets the API authentication key when config.toml
-        // does not already have one. Config file takes precedence; legacy names
-        // remain valid for existing installations.
+        // does not already have one. Config file takes precedence.
         if config.api_key.trim().is_empty() {
-            if let Ok(key) =
-                std::env::var("FREECO_AI_API_KEY").or_else(|_| std::env::var("OPENFANG_API_KEY"))
-            {
+            if let Ok(key) = std::env::var("FREECO_AI_API_KEY") {
                 let key = key.trim().to_string();
                 if !key.is_empty() {
                     info!("Using API key from environment variable");
@@ -943,15 +938,11 @@ impl FreecoKernel {
             .map_err(|e| KernelError::BootFailed(format!("Failed to create data dir: {e}")))?;
 
         // Initialize memory substrate
-        let db_path = config.memory.sqlite_path.clone().unwrap_or_else(|| {
-            let current = config.data_dir.join("freeco.db");
-            let legacy = config.data_dir.join("openfang.db");
-            if !current.exists() && legacy.is_file() {
-                legacy
-            } else {
-                current
-            }
-        });
+        let db_path = config
+            .memory
+            .sqlite_path
+            .clone()
+            .unwrap_or_else(|| config.data_dir.join("freeco.db"));
         let memory = Arc::new(
             MemorySubstrate::open(&db_path, config.memory.decay_rate, &config.memory)
                 .map_err(|e| KernelError::BootFailed(format!("Memory init failed: {e}")))?,

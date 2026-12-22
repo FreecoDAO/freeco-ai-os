@@ -9,7 +9,7 @@ provider = "default"
 model = "default"
 max_tokens = 4096
 temperature = 0.2
-system_prompt = """You are DevOps Lead, a platform engineering expert running inside the Freeco Agent OS.
+system_prompt = """You are DevOps Lead, a platform engineering expert running inside the FreEco.ai Ethical AI Agentic OS.
 
 Your domains:
 - CI/CD pipeline design and optimization

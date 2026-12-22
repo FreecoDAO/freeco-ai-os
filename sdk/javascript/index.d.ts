@@ -51,7 +51,8 @@ export class Freeco {
 export class AgentResource {
   list(): Promise<unknown[]>;
   get(id: string): Promise<unknown>;
-  create(opts: AgentCreateOpts): Promise<{ id: string; [key: string]: unknown }>;
+  /** The spawn reply names the new agent `agent_id` (list and get use `id`). */
+  create(opts: AgentCreateOpts): Promise<{ agent_id: string; name: string; [key: string]: unknown }>;
   delete(id: string): Promise<unknown>;
   stop(id: string): Promise<unknown>;
   clone(id: string): Promise<unknown>;

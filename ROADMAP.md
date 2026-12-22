@@ -1057,10 +1057,23 @@ Open:
 
 ## Shipped in v1.0.2
 
+- ✅ FreEco.ai naming everywhere; OpenFang/RightNow remains, donation button and legacy env fallbacks removed; licence notices moved to THIRD_PARTY_NOTICES.md; SUSTAINABILITY.md added.
 - ✅ Dashboard buttons work again (sign-in prompt can be skipped or a password set), and the desktop app no longer flashes console windows on Windows.
 - ✅ Update checks, installers and docs point at `FreecoDAO/freeco-ai-os`, so installs see v1.0.1 and later.
 
 ## Unreleased
+
+- 🟨 **FreEco Ethical Licence 1.0** (`LICENSE.md`): Hippocratic License 3.0
+  with CL, ECO, EXTR, FFD, MIL and SV plus an animal-protection condition,
+  replacing MIT OR Apache-2.0 from the release after 1.0.2; every licence
+  statement updated; a working ZAP API scan (freeze and single-agent routes
+  excluded); the Python SDK packaged with `pyproject.toml` (Python 3.9+).
+  Still open: legal review of the licence text, and consent (or a CLA) from
+  the other contributors for their post-fork code before the next release.
+- 🟨 SDK examples work: the Python and JavaScript examples read the new
+  agent's id from `agent_id` (what creating an agent returns) and use port
+  4200; a CI test runs the Python examples against a stub daemon. Still to
+  do: run the JavaScript examples against the stub (CI only checks syntax).
 
 ## Planned — containers, users, local and cloud
 

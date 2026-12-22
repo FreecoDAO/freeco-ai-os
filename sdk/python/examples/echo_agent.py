@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Example Freeco agent: echoes back messages with a friendly greeting."""
+"""Example FreEco.ai agent: echoes back messages with a friendly greeting."""
 
 import sys
 import os
 
-# Add parent directory to path for freeco_sdk import
+# Add parent directory to path for freeco_ai_sdk import
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from freeco_sdk import Agent
+from freeco_ai_sdk import Agent
 
 agent = Agent()
 
