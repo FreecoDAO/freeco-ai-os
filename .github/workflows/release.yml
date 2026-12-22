@@ -216,7 +216,7 @@ jobs:
 
             **CLI (Linux/macOS)**:
             ```bash
-            curl -sSf https://www.freeco.ai | sh
+            curl -fsSL https://raw.githubusercontent.com/FreecoDAO/freeco-ai-os/main/scripts/install.sh | sh
             ```
 
             **Docker**:
@@ -414,7 +414,7 @@ jobs:
             ghcr.io/freecodao/freeco-ai-os:${{ steps.version.outputs.version }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.licenses=Apache-2.0 OR MIT
+            org.opencontainers.image.licenses=LicenseRef-FreEco-Ethical-1.0
             org.opencontainers.image.description=FreEco.ai distribution; see included upstream notices
           cache-from: type=gha
           cache-to: type=gha,mode=max

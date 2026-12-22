@@ -75,7 +75,7 @@ sudo usermod -aG docker $USER && newgrp docker
 
 # 2. The stack
 git clone https://github.com/FreecoDAO/freeco-ai-os
-cd freeco-ai/deploy/demo
+cd freeco-ai-os/deploy/demo
 cp .env.example .env
 openssl rand -base64 24        # run per secret, paste into .env
 docker compose up -d

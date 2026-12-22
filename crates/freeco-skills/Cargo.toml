@@ -2,8 +2,9 @@
 name = "freeco-skills"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
-description = "Skill system for Freeco — registry, loader, marketplace, and OpenClaw compatibility"
+license-file.workspace = true
+publish.workspace = true
+description = "Skill system for FreEco.ai — registry, loader, marketplace, and OpenClaw compatibility"
 
 [dependencies]
 freeco-types = { path = "../freeco-types" }

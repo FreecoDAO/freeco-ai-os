@@ -2,8 +2,9 @@
 name = "freeco-extensions"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
-description = "Extension & integration system for Freeco — one-click MCP server setup, credential vault, OAuth2 PKCE"
+license-file.workspace = true
+publish.workspace = true
+description = "Extension & integration system for FreEco.ai — one-click MCP server setup, credential vault, OAuth2 PKCE"
 
 [dependencies]
 freeco-types = { path = "../freeco-types" }

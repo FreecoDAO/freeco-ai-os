@@ -2,7 +2,7 @@
 name: browser-automation
 version: "1.0.0"
 description: Browser automation patterns over the Chrome DevTools Protocol, with the owner doing every login and captcha
-author: Freeco
+author: FreEco.ai
 tags: [browser, automation, web, scraping]
 tools: [browser_navigate, browser_click, browser_type, browser_screenshot, browser_read_page, browser_close, browser_scroll, browser_wait, browser_back, browser_run_js]
 runtime: prompt_only

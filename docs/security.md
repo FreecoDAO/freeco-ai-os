@@ -1,6 +1,6 @@
 # FreEco.ai Security Architecture
 
-> **Security Contact:** jaber@rightnowai.co — Report vulnerabilities via email. We respond within 48 hours.
+> **Security Contact:** freeco.ch@proton.me — Report vulnerabilities via email. We respond within 48 hours.
 
 This document provides a comprehensive technical reference for every security
 system in the FreEco.ai Agent Operating System.  All struct names, function

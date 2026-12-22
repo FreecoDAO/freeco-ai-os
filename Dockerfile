@@ -42,6 +42,9 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
 
 COPY --from=builder /build/target/release/freeco-ai /usr/local/bin/
 COPY --from=builder /build/agents /opt/freeco-ai/agents
+# Licence and notices travel with every copy of the software (LICENSE.md 5.1,
+# and the MIT/Apache notices for the OpenFang-derived portions).
+COPY LICENSE.md LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md /usr/share/doc/freeco-ai/
 EXPOSE 4200
 VOLUME /data
 ENV FREECO_AI_HOME=/data

@@ -1,6 +1,6 @@
 //! # agent-shopping
 //!
-//! Freeco.AI Shopping Concierge agent.
+//! FreEco.ai Shopping Concierge agent.
 //!
 //! For each query it:
 //! 1. Runs a Tavily web search for product offers

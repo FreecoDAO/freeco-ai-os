@@ -1,7 +1,25 @@
+SCOPE OF THIS FILE
+
+This licence applies only to:
+
+  * the portions of FreEco.ai derived from OpenFang;
+  * other third-party portions received under this licence (see
+    THIRD_PARTY_NOTICES.md); and
+  * FreEco.ai releases up to and including version 1.0.2, which were
+    published under MIT OR Apache-2.0 and remain available under those terms.
+
+All other work in this repository, from the release after 1.0.2 onwards, is
+licensed under the FreEco Ethical Licence 1.0 (see LICENSE.md). This file is
+kept so that the rights already granted for the portions above stay intact.
+
+------------------------------------------------------------------------------
+
 MIT License
 
-Copyright (c) 2026 FreEco.ai Contributors
-Copyright (c) 2024 OpenFang Contributors
+Copyright (c) 2026 Free Eco Association and FreEco.ai Contributors
+
+Portions derived from third-party works; see THIRD_PARTY_NOTICES.md for their
+copyright notices, which are part of this licence.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

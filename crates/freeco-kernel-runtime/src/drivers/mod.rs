@@ -428,7 +428,6 @@ pub fn create_driver(config: &DriverConfig) -> Result<Arc<dyn LlmDriver>, LlmErr
         // drivers accept the field silently (forward-compat); future subprocess
         // drivers (qwen-code, etc.) will opt in here individually.
         let timeout = std::env::var("FREECO_AI_SUBPROCESS_TIMEOUT_SECS")
-            .or_else(|_| std::env::var("OPENFANG_SUBPROCESS_TIMEOUT_SECS"))
             .ok()
             .and_then(|s| s.parse::<u64>().ok())
             .or(config.subprocess_timeout_secs);

@@ -156,7 +156,7 @@ These close the gaps that would make users pick OpenClaw over FreEco.ai.
 1. Verify `/api/skills/search` endpoint works
 2. Verify `/api/skills/install` endpoint works
 3. Polish UI: skill cards with descriptions, install buttons, installed badge
-4. Add FangHub registry URL if not configured
+4. Add FreEco.ai Marketplace registry URL if not configured
 
 **Files:** `crates/freeco-api/static/js/pages/skills.js`, `crates/freeco-api/src/routes.rs`
 
@@ -252,7 +252,7 @@ These are features where FreEco.ai can leapfrog OpenClaw.
 
 ### 3.3 JavaScript/Python SDK -- DONE
 
-**Status: COMPLETE** — Created `sdk/javascript/` (@freeco/sdk) with full REST client: agent CRUD, streaming via SSE, sessions, workflows, skills, channels, memory KV, triggers, schedules + TypeScript declarations. Created `sdk/python/freeco_client.py` (zero-dependency stdlib urllib) with same coverage. Both include basic + streaming examples. Python `setup.py` for pip install.
+**Status: COMPLETE** — Created `sdk/javascript/` (@freeco/sdk) with full REST client: agent CRUD, streaming via SSE, sessions, workflows, skills, channels, memory KV, triggers, schedules + TypeScript declarations. Created `sdk/python/freeco_ai_client.py` (zero-dependency stdlib urllib) with same coverage. Both include basic + streaming examples. Python `setup.py` for pip install.
 
 **Problem (was):** No official client libraries. Developers must raw-fetch the API.
 

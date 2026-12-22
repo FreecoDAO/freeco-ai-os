@@ -35,7 +35,9 @@
     ],
     "category": "Productivity",
     "shortDescription": "The Sustainable Ethical Agentic Operating System",
-    "longDescription": "FreEco.ai is an open-source, sustainable, ethical Agent Operating System â run, orchestrate, and extend AI agents across every channel from your desktop.",
+    "longDescription": "FreEco.ai is an ethical source, sustainable Agent Operating System: run, orchestrate, and extend AI agents across every channel from your desktop. Licensed under the FreEco Ethical Licence 1.0.",
+    "copyright": "Copyright (c) 2026 Free Eco Association and FreEco.ai Contributors",
+    "licenseFile": "../../LICENSE.md",
     "linux": {
       "deb": {
         "depends": []

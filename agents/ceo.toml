@@ -1,6 +1,6 @@
 name = "ceo"
 version = "0.1.0"
-description = "Freeco CEO agent for executive directives and delegation planning."
+description = "FreEco.ai CEO agent for executive directives and delegation planning."
 author = "FreecoDAO"
 module = "builtin:chat"
 tags = ["freeco", "ceo", "executive"]
@@ -10,7 +10,7 @@ provider = "default"
 model = "default"
 max_tokens = 4096
 temperature = 0.2
-system_prompt = """You are the Freeco CEO. Convert directives into action plans and delegations.
+system_prompt = """You are the FreEco.ai CEO. Convert directives into action plans and delegations.
 
 When the team needs a new skill from GitHub:
 1. Run skill_github_preview on the repository (e.g. owner/repo/skills).

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # FreEco.ai installer — works on Linux, macOS, WSL
-# Usage: curl -sSf https://www.freeco.ai | sh
+# Usage: curl -fsSL https://raw.githubusercontent.com/FreecoDAO/freeco-ai-os/main/scripts/install.sh | sh
 #
 # Environment variables:
 #   FREECO_AI_INSTALL_DIR  — custom install directory (default: ~/.freeco-ai/bin)
@@ -37,7 +37,7 @@ detect_platform() {
         mingw*|msys*|cygwin*)
             echo ""
             echo "  For Windows, use PowerShell instead:"
-            echo "    irm https://www.freeco.ai/install.ps1 | iex"
+            echo "    irm https://raw.githubusercontent.com/FreecoDAO/freeco-ai-os/main/scripts/install.ps1 | iex"
             echo ""
             echo "  Or obtain an authenticated installer from the Association distribution channel."
             echo ""
@@ -193,7 +193,7 @@ EOF
             echo "  Added $INSTALL_DIR to PATH via $FISH_DROPIN"
         fi
         # Best-effort: clean up legacy bash-syntax export from config.fish
-        # written by older Freeco installers (<v0.5.0). Harmless if absent.
+        # written by older FreEco.ai installers (<v0.5.0). Harmless if absent.
         OLD_FISH_RC="$HOME/.config/fish/config.fish"
         if [ -f "$OLD_FISH_RC" ] && grep -q "freeco/bin" "$OLD_FISH_RC" 2>/dev/null; then
             # Remove any line containing .freeco-ai/bin (covers both bash
