@@ -187,6 +187,9 @@ impl ClaudeCodeDriver {
             }
             None => tokio::process::Command::new(&self.cli_path),
         };
+        // A dropped call kills the CLI: the emergency stop cancels a call by
+        // dropping it, and the child must not keep talking to the model.
+        cmd.kill_on_drop(true);
         cmd.arg("-p").arg("--output-format");
         if streaming {
             // Partial messages: the reply arrives token by token as

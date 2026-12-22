@@ -824,7 +824,10 @@ pub fn tool_category(name: &str) -> &'static str {
 
         "sandbox_exec" => "Sandbox",
 
-        "cron_create" | "cron_list" | "cron_cancel" => "Scheduling",
+        "cron_create" | "cron_list" | "cron_cancel" | "schedule_create" | "schedule_list"
+        | "schedule_delete" => "Scheduling",
+
+        "task_post" | "task_list" | "task_claim" | "task_complete" => "Tasks",
 
         "process_start" | "process_poll" | "process_write" | "process_kill" | "process_list" => {
             "Processes"
@@ -916,6 +919,15 @@ pub fn tool_hint(name: &str) -> &'static str {
         "cron_create" => "schedule a recurring task",
         "cron_list" => "list scheduled tasks",
         "cron_cancel" => "remove a scheduled task",
+        "schedule_create" => "schedule recurring work for yourself or another agent",
+        "schedule_list" => "list run schedules and their next run times",
+        "schedule_delete" => "remove a run schedule",
+
+        // Task board
+        "task_post" => "post a task to the shared task board",
+        "task_list" => "list tasks on the board and their status",
+        "task_claim" => "claim the next open task",
+        "task_complete" => "mark a claimed task done with its result",
 
         // Processes
         "process_start" => "start a long-running process (REPL, server)",

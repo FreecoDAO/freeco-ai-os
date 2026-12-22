@@ -495,6 +495,9 @@ pub async fn exec_in_sandbox(
 
     cmd.stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    // A cancelled call (emergency stop, timeout) kills the `exec` client
+    // instead of leaving it running.
+    cmd.kill_on_drop(true);
 
     debug!(container = %container.container_id, "Executing in Docker sandbox");
 

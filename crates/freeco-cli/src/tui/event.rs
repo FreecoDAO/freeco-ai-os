@@ -95,6 +95,10 @@ pub enum AppEvent {
     AgentKilled { id: String },
     /// Agent kill failed.
     AgentKillError(String),
+    /// Agent paused successfully.
+    AgentPaused { id: String },
+    /// Agent pause failed.
+    AgentPauseError(String),
     /// Generic fetch error for any tab.
     FetchError(String),
 
@@ -995,6 +999,49 @@ pub fn spawn_kill_agent(backend: BackendRef, agent_id: String, tx: mpsc::Sender<
                 }
             } else {
                 let _ = tx.send(AppEvent::AgentKillError(format!(
+                    "Invalid agent ID: {agent_id}"
+                )));
+            }
+        }
+    });
+}
+
+/// Pause an agent in background (for detail view action). Its run stops and
+/// it sleeps until resumed or messaged; nothing is deleted.
+pub fn spawn_pause_agent(backend: BackendRef, agent_id: String, tx: mpsc::Sender<AppEvent>) {
+    std::thread::spawn(move || match backend {
+        BackendRef::Daemon(base_url) => {
+            let client = reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap_or_else(|_| reqwest::blocking::Client::new());
+
+            match client
+                .post(format!("{base_url}/api/agents/{agent_id}/pause"))
+                .send()
+            {
+                Ok(resp) if resp.status().is_success() => {
+                    let _ = tx.send(AppEvent::AgentPaused { id: agent_id });
+                }
+                _ => {
+                    let _ = tx.send(AppEvent::AgentPauseError(format!(
+                        "Failed to pause agent {agent_id}"
+                    )));
+                }
+            }
+        }
+        BackendRef::InProcess(kernel) => {
+            if let Ok(uuid) = uuid::Uuid::parse_str(&agent_id) {
+                match kernel.pause_agent(AgentId(uuid)) {
+                    Ok(_) => {
+                        let _ = tx.send(AppEvent::AgentPaused { id: agent_id });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(AppEvent::AgentPauseError(format!("{e}")));
+                    }
+                }
+            } else {
+                let _ = tx.send(AppEvent::AgentPauseError(format!(
                     "Invalid agent ID: {agent_id}"
                 )));
             }

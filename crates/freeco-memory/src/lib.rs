@@ -9,7 +9,6 @@
 
 pub mod board;
 pub mod consolidation;
-pub mod grants;
 #[cfg(feature = "http-memory")]
 pub mod http_client;
 pub mod knowledge;

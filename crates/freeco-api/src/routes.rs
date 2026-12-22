@@ -46,12 +46,6 @@ pub struct AppState {
     pub local_ai: crate::local_ai::SharedLocalAiStatus,
     /// Progress of a running one-click service install (dograh, CRM, …).
     pub services: crate::services::SharedServiceStatus,
-    /// Global emergency freeze. When true, every agent message is refused
-    /// before any LLM call or tool runs — the master kill switch.
-    pub frozen: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// Agents suspended by the current emergency freeze. This preserves any
-    /// agents that were already suspended before the emergency stop.
-    pub frozen_agents: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<AgentId>>>,
     /// Admission-control scanner for imported agents, workflows, and charts.
     pub security: Arc<crate::security::SecurityService>,
 }
@@ -656,7 +650,7 @@ pub async fn send_message(
         }
     };
     // Emergency freeze: master kill switch, checked before anything runs.
-    if state.frozen.load(std::sync::atomic::Ordering::Relaxed) {
+    if state.kernel.estop.is_engaged() {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(
@@ -1079,8 +1073,9 @@ pub async fn kill_agent(
     // The protected assistant is never deleted, here as in uninstall: this is
     // the route the dashboard's old Stop buttons called. Pausing is what was
     // meant, and the error says so.
-    if let Some(name) = state.kernel.registry.get(agent_id).map(|e| e.name.clone()) {
-        if freeco_kernel::kernel::is_protected_agent(&name) {
+    if let Some(entry) = state.kernel.registry.get(agent_id) {
+        if freeco_kernel::kernel::is_protected_entry(&entry) {
+            let name = entry.name.clone();
             return (
                 StatusCode::CONFLICT,
                 Json(serde_json::json!({
@@ -1260,7 +1255,7 @@ pub async fn post_pending_message(
             );
         }
     };
-    if state.frozen.load(std::sync::atomic::Ordering::Relaxed) {
+    if state.kernel.estop.is_engaged() {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(
@@ -1304,7 +1299,6 @@ pub async fn post_pending_message(
     // does not run through the agent loop -- goes in as the next turn once
     // the conversation is free. Taken or cancelled meanwhile: nothing to do.
     let kernel = state.kernel.clone();
-    let frozen = state.frozen.clone();
     let msg_id = pending.id;
     tokio::spawn(async move {
         while kernel.is_conversation_busy(session_id) {
@@ -1313,7 +1307,7 @@ pub async fn post_pending_message(
         let Some(m) = freeco_kernel_runtime::mid_turn::take(session_id, msg_id) else {
             return;
         };
-        if frozen.load(std::sync::atomic::Ordering::Relaxed) {
+        if kernel.estop.is_engaged() {
             tracing::warn!(agent = %agent_id, "Emergency stop: a queued message was not sent");
             return;
         }
@@ -1427,8 +1421,11 @@ pub async fn uninstall_agent(
     };
 
     // Capture the agent name BEFORE killing — registry entry is gone after.
-    let agent_name = match state.kernel.registry.get(agent_id) {
-        Some(entry) => entry.name.clone(),
+    let (agent_name, protected) = match state.kernel.registry.get(agent_id) {
+        Some(entry) => (
+            entry.name.clone(),
+            freeco_kernel::kernel::is_protected_entry(&entry),
+        ),
         None => {
             return (
                 StatusCode::NOT_FOUND,
@@ -1446,7 +1443,7 @@ pub async fn uninstall_agent(
     // the only caller: the CLI, the API and agents themselves can all reach
     // this endpoint. Pausing is the reversible operation that was actually
     // wanted, and it is what the error points at.
-    if freeco_kernel::kernel::is_protected_agent(&agent_name) {
+    if protected {
         return (
             StatusCode::CONFLICT,
             Json(serde_json::json!({
@@ -2633,7 +2630,7 @@ pub async fn send_message_stream(
             .into_response();
     }
 
-    if state.frozen.load(std::sync::atomic::Ordering::Relaxed) {
+    if state.kernel.estop.is_engaged() {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({"error": "System is frozen (emergency stop). Unfreeze to resume."})),
@@ -9257,7 +9254,7 @@ pub async fn a2a_send_task(
     State(state): State<Arc<AppState>>,
     Json(request): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    if state.frozen.load(std::sync::atomic::Ordering::Relaxed) {
+    if state.kernel.estop.is_engaged() {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(
@@ -9728,11 +9725,11 @@ pub async fn compact_session(
     }
 }
 
-/// POST /api/agents/{id}/stop — Cancel an agent's current LLM run.
+/// POST /api/agents/{id}/stop — Stop an agent: cancel its current run and
+/// pause it. Never deletes the agent.
 ///
-/// If the agent is owned by an active hand instance, the hand instance is
-/// also deactivated. Otherwise the hand stays registered as `Active` and the
-/// user cannot re-activate it via the wizard (issue #1164).
+/// If the agent is owned by a hand instance, the hand is paused (not
+/// deactivated), so its agent and state survive and it can be resumed.
 pub async fn stop_agent(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -9747,43 +9744,50 @@ pub async fn stop_agent(
         }
     };
 
-    // If this agent is the agent of an active hand instance, deactivate the
-    // hand entirely — which also kills the agent and cancels the run. This
-    // matches what users expect when they click Stop on a hand-owned agent.
+    // Stop means pause, never delete. For an agent owned by a hand, the hand
+    // is paused (it used to be deactivated, which killed its agent): the run
+    // is cancelled and the hand stops waking itself, and Resume brings it
+    // back with its state. A paused hand also shows in the wizard as paused
+    // rather than active, so it can be resumed (issue #1164).
     if let Some(instance) = state.kernel.hand_registry.find_by_agent(agent_id) {
-        match state.kernel.deactivate_hand(instance.instance_id) {
-            Ok(()) => {
-                return (
-                    StatusCode::OK,
-                    Json(serde_json::json!({
-                        "status": "ok",
-                        "message": "Hand deactivated",
-                        "hand_deactivated": true,
-                        "hand_id": instance.hand_id,
-                        "instance_id": instance.instance_id,
-                    })),
-                );
-            }
-            Err(e) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({"error": format!("{e}")})),
-                );
-            }
-        }
+        let run_cancelled = state.kernel.stop_agent_run(agent_id).unwrap_or(false);
+        freeco_kernel_runtime::mid_turn::clear_agent(agent_id);
+        return match state.kernel.pause_hand(instance.instance_id) {
+            Ok(()) => (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "status": "ok",
+                    "message": "Hand paused. Resume it from Hands when you want it back.",
+                    "paused": true,
+                    "hand_paused": true,
+                    "run_cancelled": run_cancelled,
+                    "hand_id": instance.hand_id,
+                    "instance_id": instance.instance_id,
+                })),
+            ),
+            Err(e) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": format!("{e}")})),
+            ),
+        };
     }
 
-    match state.kernel.stop_agent_run(agent_id) {
-        Ok(true) => (
+    // Any other agent: its run is cancelled and it is put to sleep. Nothing
+    // is deleted; Resume, or the next message, wakes it.
+    match state.kernel.pause_agent(agent_id) {
+        Ok(name) => (
             StatusCode::OK,
-            Json(serde_json::json!({"status": "ok", "message": "Run cancelled"})),
-        ),
-        Ok(false) => (
-            StatusCode::OK,
-            Json(serde_json::json!({"status": "ok", "message": "No active run"})),
+            Json(serde_json::json!({
+                "status": "ok",
+                "message": "Paused. Send a message or press Resume to continue.",
+                "paused": true,
+                "agent": name,
+                "agent_id": id,
+                "state": "Suspended",
+            })),
         ),
         Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": format!("{e}")})),
         ),
     }
@@ -10134,19 +10138,33 @@ pub async fn get_agent_history(
 /// Two bundled agents carry the tag (`ceo` and `freeco-ceo`), and the first
 /// match in the registry's unordered map won: the widget could talk to one
 /// agent today and the other after a restart, each with its own history, so
-/// conversations seemed to disappear. The bundled `freeco-ceo` wins; among
-/// the rest, the oldest agent (it holds the history), then the id.
+/// conversations seemed to disappear. The main agent a fresh install starts
+/// (the FreEco.AI Ethical Concierge & Assistant, by name) wins, then the bundled `freeco-ceo`; among the rest, the oldest agent (it
+/// holds the history), then the id.
 pub(crate) fn pick_ceo(
     agents: &[freeco_types::agent::AgentEntry],
 ) -> Option<&freeco_types::agent::AgentEntry> {
+    // By name only: the fixed id is shared with the generic assistant older
+    // installs started with, and ranking that first would switch an existing
+    // install's main chat (and its history) to another agent.
+    let rank = |e: &freeco_types::agent::AgentEntry| -> u8 {
+        if e.name
+            .trim()
+            .eq_ignore_ascii_case(freeco_kernel::kernel::MAIN_ASSISTANT_NAME)
+        {
+            0
+        } else if e.name.eq_ignore_ascii_case("freeco-ceo") {
+            1
+        } else {
+            2
+        }
+    };
     agents
         .iter()
         .filter(|e| e.tags.iter().any(|t| t.eq_ignore_ascii_case("ceo")))
         .min_by(|a, b| {
-            let bundled =
-                |e: &freeco_types::agent::AgentEntry| !e.name.eq_ignore_ascii_case("freeco-ceo");
-            bundled(a)
-                .cmp(&bundled(b))
+            rank(a)
+                .cmp(&rank(b))
                 .then(a.created_at.cmp(&b.created_at))
                 .then_with(|| a.id.0.cmp(&b.id.0))
         })
@@ -10174,7 +10192,17 @@ pub async fn get_assistant(State(state): State<Arc<AppState>>) -> impl IntoRespo
     let by_role = pick_ceo(&agents);
 
     let canonical = freeco_types::agent::AgentId::from_string("freeco-concierge");
+    // The main agent by name, not by its fixed id: older installs started a
+    // generic assistant under that id, and matching it here would change
+    // which agent their main chat opens.
     let pick = by_role
+        .or_else(|| {
+            agents.iter().find(|e| {
+                e.name
+                    .trim()
+                    .eq_ignore_ascii_case(freeco_kernel::kernel::MAIN_ASSISTANT_NAME)
+            })
+        })
         .or_else(|| agents.iter().find(|e| e.id == canonical))
         .or_else(|| {
             agents
@@ -13951,9 +13979,11 @@ pub async fn list_approvals(State(state): State<Arc<AppState>>) -> impl IntoResp
                 "requested_at": a.requested_at,
                 "created_at": a.requested_at,
                 "timeout_secs": a.timeout_secs,
-                // False for calls on the deny list: "Always allow" is not
+                // False for calls on the deny list and for requests with no
+                // conversation: "Allow for this conversation" is not
                 // offered, because it would never be stored.
-                "rememberable": a.remember_prefix.is_some(),
+                "rememberable": a.rememberable(),
+                "session_id": a.session_id,
                 "status": "pending"
             })
         })
@@ -14065,6 +14095,7 @@ pub async fn create_approval(
         timeout_secs: policy.timeout_secs,
         // External requests are never remembered.
         remember_prefix: None,
+        session_id: None,
     };
 
     // Spawn the request in the background (it will block until resolved or timed out)
@@ -14083,15 +14114,40 @@ pub async fn create_approval(
 /// "allow once".
 #[derive(serde::Deserialize, Default)]
 pub struct ApproveBody {
-    /// "Always allow": remember this agent, tool and command prefix.
+    /// "Allow for this conversation": remember this agent, tool and command
+    /// prefix in this conversation only. Never global.
     #[serde(default)]
     pub remember: bool,
+    /// Optional, for clarity: `"once"` or `"session"` (also
+    /// `"conversation"`). Any other value, such as `"always"`, is refused:
+    /// nothing is ever allowed globally.
+    #[serde(default)]
+    pub scope: Option<String>,
+}
+
+impl ApproveBody {
+    /// Whether to remember the answer for this conversation, or the reason
+    /// the body is refused.
+    fn remember(&self) -> Result<bool, String> {
+        match self.scope.as_deref().map(str::trim) {
+            None | Some("") => Ok(self.remember),
+            Some("once") if !self.remember => Ok(false),
+            Some("session") | Some("conversation") => Ok(true),
+            Some("once") => Err("scope \"once\" contradicts remember: true".to_string()),
+            Some(other) => Err(format!(
+                "Unknown scope \"{other}\": use \"once\" or \"session\". Nothing can be allowed for every conversation."
+            )),
+        }
+    }
 }
 
 /// POST /api/approvals/{id}/approve — Approve a pending request.
 ///
-/// With `{"remember": true}` the owner's "Always allow" is stored as a
-/// permission grant, unless the request is on the deny list.
+/// With `{"remember": true}` (or `{"scope": "session"}`) the owner's "Allow
+/// for this conversation" is kept in memory for this agent, conversation,
+/// tool and command prefix, unless the request is on the deny list or has no
+/// conversation. It ends with the conversation, after a fixed time, when the
+/// agent is stopped, when revoked, or on restart.
 pub async fn approve_request(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -14106,7 +14162,26 @@ pub async fn approve_request(
             );
         }
     };
-    let remember = body.map(|Json(b)| b.remember).unwrap_or(false);
+    let remember = match body.map(|Json(b)| b.remember()).unwrap_or(Ok(false)) {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": e})),
+            );
+        }
+    };
+
+    // Emergency stop: nothing can be approved while it is engaged.
+    if state.kernel.estop.is_engaged() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": freeco_kernel_runtime::estop::HALTED_MESSAGE,
+                "frozen": true,
+            })),
+        );
+    }
 
     match state.kernel.approve_pending(uuid, remember, "api") {
         Ok((resp, grant)) => (
@@ -14115,8 +14190,9 @@ pub async fn approve_request(
                 "id": id,
                 "status": "approved",
                 "decided_at": resp.decided_at.to_rfc3339(),
-                // The grant that was stored, or null: not asked to remember,
-                // or the request is on the deny list.
+                // The allowance that was kept for this conversation, or null:
+                // not asked to remember, the request is on the deny list, or
+                // it has no conversation.
                 "grant": grant,
             })),
         ),
@@ -14124,73 +14200,175 @@ pub async fn approve_request(
     }
 }
 
-/// GET /api/permissions/grants — The owner's remembered "Always allow"
-/// answers, newest first, with agent names for display.
-pub async fn list_permission_grants(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let grants = match state.kernel.memory.grants().list() {
-        Ok(g) => g,
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": e.to_string()})),
-            );
-        }
-    };
-    let agents = state.kernel.registry.list();
-    let rows: Vec<serde_json::Value> = grants
-        .into_iter()
-        .map(|g| {
-            let agent_name = agents
-                .iter()
-                .find(|a| a.id.to_string() == g.agent_id || a.name == g.agent_id)
-                .map(|a| a.name.clone())
-                .unwrap_or_else(|| g.agent_id.clone());
-            serde_json::json!({
-                "id": g.id,
-                "agent_id": g.agent_id,
-                "agent_name": agent_name,
-                "tool_name": g.tool_name,
-                "command_prefix": g.command_prefix,
-                "created_at": g.created_at,
-                "created_by": g.created_by,
-            })
+/// One allowance as the API shows it, with the agent's name and the
+/// conversation's label for display.
+fn allowance_json(
+    g: &freeco_kernel::approval::SessionGrant,
+    agents: &[freeco_types::agent::AgentEntry],
+    labels: &mut std::collections::HashMap<String, Option<String>>,
+    kernel: &freeco_kernel::FreecoKernel,
+) -> serde_json::Value {
+    let agent_name = agents
+        .iter()
+        .find(|a| a.id.to_string() == g.agent_id || a.name == g.agent_id)
+        .map(|a| a.name.clone())
+        .unwrap_or_else(|| g.agent_id.clone());
+    let label = labels
+        .entry(g.session_id.clone())
+        .or_insert_with(|| {
+            uuid::Uuid::parse_str(&g.session_id)
+                .ok()
+                .and_then(|u| {
+                    kernel
+                        .memory
+                        .get_session(freeco_types::agent::SessionId(u))
+                        .ok()
+                        .flatten()
+                })
+                .and_then(|s| s.label)
         })
+        .clone();
+    serde_json::json!({
+        "id": g.id,
+        "agent_id": g.agent_id,
+        "agent_name": agent_name,
+        "session_id": g.session_id,
+        "session_label": label,
+        "tool_name": g.tool_name,
+        "command_prefix": g.command_prefix,
+        "created_at": g.created_at,
+        "expires_at": g.expires_at,
+        "created_by": g.created_by,
+    })
+}
+
+/// Query of `GET`/`DELETE /api/permissions/grants`: narrow to one agent
+/// and/or one conversation.
+#[derive(serde::Deserialize, Default)]
+pub struct GrantFilter {
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// `DELETE` only: revoke every allowance. Also accepted in the body.
+    #[serde(default)]
+    pub all: Option<bool>,
+}
+
+impl GrantFilter {
+    fn agent(&self) -> Option<&str> {
+        self.agent_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+    fn session(&self) -> Option<&str> {
+        self.session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+}
+
+/// Body of `DELETE /api/permissions/grants`: `{"all": true}` revokes every
+/// allowance.
+#[derive(serde::Deserialize, Default)]
+pub struct RevokeAllBody {
+    #[serde(default)]
+    pub all: bool,
+}
+
+/// GET /api/permissions/grants — The owner's live "Allow for this
+/// conversation" allowances, newest first, with agent names, conversation
+/// labels and expiry. Optional `?agent_id=` and `?session_id=` narrow it.
+pub async fn list_permission_grants(
+    State(state): State<Arc<AppState>>,
+    Query(filter): Query<GrantFilter>,
+) -> impl IntoResponse {
+    let agents = state.kernel.registry.list();
+    let mut labels = std::collections::HashMap::new();
+    let rows: Vec<serde_json::Value> = state
+        .kernel
+        .list_allowances()
+        .iter()
+        .filter(|g| filter.agent().is_none_or(|a| g.agent_id == a))
+        .filter(|g| filter.session().is_none_or(|s| g.session_id == s))
+        .map(|g| allowance_json(g, &agents, &mut labels, &state.kernel))
         .collect();
     let total = rows.len();
     (
         StatusCode::OK,
-        Json(serde_json::json!({"grants": rows, "total": total})),
+        Json(serde_json::json!({
+            "grants": rows,
+            "total": total,
+            "ttl_hours": freeco_types::approval::SESSION_GRANT_TTL_HOURS,
+        })),
     )
 }
 
-/// DELETE /api/permissions/grants/{id} — Revoke a remembered "Always allow".
-/// The next matching call asks again.
+/// DELETE /api/permissions/grants/{id} — Revoke one allowance. The next
+/// matching call asks again. Audited.
 pub async fn revoke_permission_grant(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    match state.kernel.memory.grants().revoke(&id) {
-        Ok(true) => {
-            state.kernel.audit_log.record(
-                "system",
-                freeco_kernel_runtime::audit::AuditAction::ConfigChange,
-                format!("permission grant {id} revoked"),
-                "ok",
-            );
-            (
-                StatusCode::OK,
-                Json(serde_json::json!({"id": id, "status": "revoked"})),
-            )
-        }
-        Ok(false) => (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "No grant with this id"})),
+    let Ok(uuid) = uuid::Uuid::parse_str(&id) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "Invalid allowance id"})),
+        );
+    };
+    match state.kernel.revoke_allowance(uuid, "api") {
+        Some(_) => (
+            StatusCode::OK,
+            Json(serde_json::json!({"id": id, "status": "revoked"})),
         ),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": e.to_string()})),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "No allowance with this id"})),
         ),
     }
+}
+
+/// DELETE /api/permissions/grants?agent_id=&session_id= — Revoke every
+/// allowance of one agent and/or one conversation. With `?all=true` or the
+/// body `{"all": true}`, revoke every allowance. With no filter and no
+/// `all`, nothing is revoked (400), so a bare DELETE cannot wipe everything
+/// by accident. Each revoked allowance is audited.
+pub async fn revoke_permission_grants(
+    State(state): State<Arc<AppState>>,
+    Query(filter): Query<GrantFilter>,
+    body: axum::body::Bytes,
+) -> impl IntoResponse {
+    // Read the body by hand: the dashboard sends `Content-Type:
+    // application/json` on every request, even a DELETE with no body, and a
+    // `Json` extractor would reject that empty body before this handler ran.
+    let body_all = serde_json::from_slice::<RevokeAllBody>(&body)
+        .map(|b| b.all)
+        .unwrap_or(false);
+    let all = filter.all.unwrap_or(false) || body_all;
+    let (agent, session) = (filter.agent(), filter.session());
+    if agent.is_none() && session.is_none() && !all {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "Say what to revoke: agent_id, session_id, or all=true"
+            })),
+        );
+    }
+    let revoked = if all {
+        state.kernel.revoke_allowances(None, None, "api")
+    } else {
+        state.kernel.revoke_allowances(agent, session, "api")
+    };
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "status": "revoked",
+            "revoked": revoked.len(),
+            "ids": revoked.iter().map(|g| g.id).collect::<Vec<_>>(),
+        })),
+    )
 }
 
 /// POST /api/approvals/{id}/reject — Reject a pending request.
@@ -15811,7 +15989,7 @@ pub async fn comms_send(
     State(state): State<Arc<AppState>>,
     Json(req): Json<freeco_types::comms::CommsSendRequest>,
 ) -> impl IntoResponse {
-    if state.frozen.load(std::sync::atomic::Ordering::Relaxed) {
+    if state.kernel.estop.is_engaged() {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(
@@ -17112,74 +17290,83 @@ mod uninstall_agent_tests {
 // Emergency freeze (global kill switch)
 // ---------------------------------------------------------------------------
 
-/// GET /api/system/freeze — current freeze state.
+/// GET /api/system/freeze — the emergency stop's state, read from the
+/// kernel latch (so it is right after a restart too).
 pub async fn get_freeze(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let record = state.kernel.estop.record();
     Json(serde_json::json!({
-        "frozen": state.frozen.load(std::sync::atomic::Ordering::Relaxed)
+        "frozen": state.kernel.estop.is_engaged(),
+        "engaged_at": record.as_ref().map(|r| r.engaged_at.clone()),
+        "actor": record.as_ref().map(|r| r.actor.clone()),
+        "reason": record.as_ref().map(|r| r.reason.clone()),
     }))
 }
 
-/// POST /api/system/freeze — engage the emergency stop: refuse all agent
-/// messages and suspend every running agent (agents are preserved, not
-/// deleted; unfreeze to resume).
+/// POST /api/system/freeze — engage the emergency stop: halt the whole
+/// system at once. In-flight model calls are cancelled (their connections
+/// closed), runs aborted, background loops stopped, processes killed, and
+/// nothing starts again until the owner releases it. Persisted, so it
+/// survives a restart.
+///
+/// Engaging is never refused: anyone who can reach the dashboard may stop
+/// the system. Only releasing is owner-only.
 pub async fn freeze_system(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    if state
-        .frozen
-        .swap(true, std::sync::atomic::Ordering::Relaxed)
-    {
-        return Json(serde_json::json!({"frozen": true, "suspended": 0}));
-    }
-
-    let mut suspended = 0;
-    for entry in state.kernel.registry.list() {
-        if matches!(
-            entry.state,
-            freeco_types::agent::AgentState::Running | freeco_types::agent::AgentState::Created
-        ) && state
-            .kernel
-            .registry
-            .set_state(entry.id, freeco_types::agent::AgentState::Suspended)
-            .is_ok()
-        {
-            state
-                .frozen_agents
-                .lock()
-                .expect("freeze tracking lock poisoned")
-                .insert(entry.id);
-            suspended += 1;
-        }
-    }
-    tracing::warn!(suspended, "EMERGENCY FREEZE engaged");
-    Json(serde_json::json!({"frozen": true, "suspended": suspended}))
+    let report = state
+        .kernel
+        .engage_emergency_stop("dashboard", "STOP pressed")
+        .await;
+    Json(serde_json::json!({
+        "frozen": true,
+        "persisted": report.persisted,
+        "runs_aborted": report.runs_aborted,
+        "loops_stopped": report.loops_stopped,
+        "processes_killed": report.processes_killed,
+        "suspended": report.agents_suspended,
+    }))
 }
 
-/// POST /api/system/unfreeze — release the emergency stop and resume agents.
-pub async fn unfreeze_system(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    state
-        .frozen
-        .store(false, std::sync::atomic::Ordering::Relaxed);
-    let mut resumed = 0;
-    let frozen_agents: Vec<AgentId> = state
-        .frozen_agents
-        .lock()
-        .expect("freeze tracking lock poisoned")
-        .drain()
-        .collect();
-    for agent_id in frozen_agents {
-        if matches!(
-            state.kernel.registry.get(agent_id).map(|entry| entry.state),
-            Some(freeco_types::agent::AgentState::Suspended)
-        ) && state
-            .kernel
-            .registry
-            .set_state(agent_id, freeco_types::agent::AgentState::Running)
-            .is_ok()
-        {
-            resumed += 1;
-        }
+/// The confirmation a release must carry: `{"confirm":"RESUME"}`.
+const RESUME_CONFIRMATION: &str = "RESUME";
+
+/// DELETE /api/system/freeze (and POST /api/system/unfreeze) — release the
+/// emergency stop. Owner only, and the body must be `{"confirm":"RESUME"}`
+/// so a stray request or a misclicked toggle cannot restart the system.
+pub async fn unfreeze_system(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    if let Err((code, body)) = require_owner(&state, &headers) {
+        return (code, body).into_response();
     }
-    tracing::info!(resumed, "Emergency freeze released");
-    Json(serde_json::json!({"frozen": false, "resumed": resumed}))
+    let confirmed = serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|v| {
+            v.get("confirm")
+                .and_then(|c| c.as_str())
+                .map(str::to_string)
+        })
+        .is_some_and(|c| c == RESUME_CONFIRMATION);
+    if !confirmed {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "To resume the system send {\"confirm\":\"RESUME\"}.",
+                "frozen": state.kernel.estop.is_engaged(),
+            })),
+        )
+            .into_response();
+    }
+    match state.kernel.release_emergency_stop("dashboard") {
+        Ok(released) => {
+            Json(serde_json::json!({"frozen": false, "released": released})).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string(), "frozen": true})),
+        )
+            .into_response(),
+    }
 }
 
 #[cfg(test)]
@@ -17395,6 +17582,28 @@ mod ceo_pick_tests {
         ] {
             assert_eq!(pick_ceo(&order).unwrap().name, "freeco-ceo");
         }
+    }
+
+    /// The main agent a fresh install starts outranks the bundled CEO and
+    /// any older CEO. The generic assistant older installs started under the
+    /// same fixed id does not: that would move an existing main chat.
+    #[test]
+    fn the_main_assistant_wins_over_every_other_ceo() {
+        let main = agent(freeco_kernel::kernel::MAIN_ASSISTANT_NAME, &["ceo"], 1);
+        let bundled = agent("freeco-ceo", &["freeco", "ceo"], 100);
+        let old = agent("ceo", &["ceo"], 1000);
+        for order in [
+            vec![main.clone(), bundled.clone(), old.clone()],
+            vec![old.clone(), bundled.clone(), main.clone()],
+        ] {
+            assert_eq!(
+                pick_ceo(&order).unwrap().name,
+                freeco_kernel::kernel::MAIN_ASSISTANT_NAME
+            );
+        }
+        let mut legacy = agent("assistant", &["ceo"], 1);
+        legacy.id = AgentId::from_string(freeco_kernel::kernel::MAIN_ASSISTANT_ID);
+        assert_eq!(pick_ceo(&[legacy, bundled]).unwrap().name, "freeco-ceo");
     }
 
     #[test]

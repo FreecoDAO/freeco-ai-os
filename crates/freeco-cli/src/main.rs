@@ -526,7 +526,18 @@ enum AgentCommands {
         /// Agent ID (UUID).
         agent_id: String,
     },
-    /// Kill an agent.
+    /// Pause an agent: its run stops and it sleeps until resumed. Nothing is
+    /// deleted.
+    Pause {
+        /// Agent ID (UUID).
+        agent_id: String,
+    },
+    /// Resume a paused agent.
+    Resume {
+        /// Agent ID (UUID).
+        agent_id: String,
+    },
+    /// Kill an agent (deletes it and its conversations; prefer `pause`).
     Kill {
         /// Agent ID (UUID).
         agent_id: String,
@@ -666,6 +677,29 @@ enum ApprovalsCommands {
     Reject {
         /// Approval ID.
         id: String,
+    },
+    /// List what is allowed for a conversation ("Allow for this
+    /// conversation" answers), with their conversation and expiry.
+    Grants {
+        /// Output as JSON for scripting.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Revoke allowances: one by id, all of one agent or conversation, or
+    /// all of them.
+    Revoke {
+        /// Allowance ID.
+        #[arg(conflicts_with_all = ["all", "agent", "session"])]
+        id: Option<String>,
+        /// Revoke every allowance.
+        #[arg(long, conflicts_with_all = ["agent", "session"])]
+        all: bool,
+        /// Revoke every allowance of this agent (ID).
+        #[arg(long)]
+        agent: Option<String>,
+        /// Revoke every allowance of this conversation (session ID).
+        #[arg(long)]
+        session: Option<String>,
     },
 }
 
@@ -966,6 +1000,8 @@ fn main() {
             AgentCommands::Spawn { manifest } => cmd_agent_spawn(cli.config, manifest),
             AgentCommands::List { json } => cmd_agent_list(cli.config, json),
             AgentCommands::Chat { agent_id } => cmd_agent_chat(cli.config, &agent_id),
+            AgentCommands::Pause { agent_id } => cmd_agent_pause(cli.config, &agent_id, true),
+            AgentCommands::Resume { agent_id } => cmd_agent_pause(cli.config, &agent_id, false),
             AgentCommands::Kill { agent_id } => cmd_agent_kill(cli.config, &agent_id),
             AgentCommands::Set {
                 agent_id,
@@ -1069,6 +1105,13 @@ fn main() {
             ApprovalsCommands::List { json } => cmd_approvals_list(json),
             ApprovalsCommands::Approve { id } => cmd_approvals_respond(&id, true),
             ApprovalsCommands::Reject { id } => cmd_approvals_respond(&id, false),
+            ApprovalsCommands::Grants { json } => cmd_approvals_grants(json),
+            ApprovalsCommands::Revoke {
+                id,
+                all,
+                agent,
+                session,
+            } => cmd_approvals_revoke(id.as_deref(), all, agent.as_deref(), session.as_deref()),
         },
         Some(Commands::Cron(sub)) => match sub {
             CronCommands::List { json } => cmd_cron_list(json),
@@ -1271,8 +1314,10 @@ fn cmd_init(quick: bool) {
         }
     }
 
-    // Install bundled agent templates (skips existing ones to preserve user edits)
-    bundled_agents::install_bundled_agents(&freeco_dir.join("agents"));
+    // No agent templates are copied into `agents/`: every manifest there is
+    // started at boot, so copying the bundle meant a fresh install ran ~37
+    // agents. A fresh install starts the one main agent instead; the
+    // templates stay available from `agent new` and the templates API.
 
     if quick {
         cmd_init_quick(&freeco_dir);
@@ -1894,6 +1939,51 @@ fn cmd_agent_list(config: Option<PathBuf>, json: bool) {
 
 fn cmd_agent_chat(config: Option<PathBuf>, agent_id_str: &str) {
     tui::chat_runner::run_chat_tui(config, Some(agent_id_str.to_string()));
+}
+
+/// Pause (`pause = true`) or resume an agent. Pausing stops its current run
+/// and puts it to sleep; nothing is deleted, and resuming brings it back.
+fn cmd_agent_pause(config: Option<PathBuf>, agent_id_str: &str, pause: bool) {
+    let (verb, done) = if pause {
+        ("pause", "paused")
+    } else {
+        ("resume", "resumed")
+    };
+    if let Some(base) = find_daemon() {
+        let client = daemon_client();
+        let body = daemon_json(
+            client
+                .post(format!("{base}/api/agents/{agent_id_str}/{verb}"))
+                .send(),
+        );
+        if body.get("status").is_some() {
+            println!("Agent {agent_id_str} {done}.");
+        } else {
+            eprintln!(
+                "Failed to {verb} agent: {}",
+                body["error"].as_str().unwrap_or("Unknown error")
+            );
+            std::process::exit(1);
+        }
+    } else {
+        let agent_id: AgentId = agent_id_str.parse().unwrap_or_else(|_| {
+            eprintln!("Invalid agent ID: {agent_id_str}");
+            std::process::exit(1);
+        });
+        let kernel = boot_kernel(config);
+        let result = if pause {
+            kernel.pause_agent(agent_id)
+        } else {
+            kernel.activate_agent(agent_id)
+        };
+        match result {
+            Ok(name) => println!("Agent {name} ({agent_id}) {done}."),
+            Err(e) => {
+                eprintln!("Failed to {verb} agent: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
 }
 
 fn cmd_agent_kill(config: Option<PathBuf>, agent_id_str: &str) {
@@ -6050,6 +6140,87 @@ fn cmd_approvals_respond(id: &str, approve: bool) {
         ));
     } else {
         ui::success(&format!("Approval {id} {endpoint}d."));
+    }
+}
+
+fn cmd_approvals_grants(json: bool) {
+    let base = require_daemon("approvals grants");
+    let client = daemon_client();
+    let body = daemon_json(client.get(format!("{base}/api/permissions/grants")).send());
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&body).unwrap_or_default()
+        );
+        return;
+    }
+    let rows = body["grants"].as_array().cloned().unwrap_or_default();
+    if rows.is_empty() {
+        println!("Nothing is allowed for any conversation. Every gated action asks first.");
+        return;
+    }
+    println!(
+        "{:<38} {:<16} {:<28} {:<38} EXPIRES",
+        "ID", "AGENT", "ALLOWED", "CONVERSATION"
+    );
+    println!("{}", "-".repeat(140));
+    for g in &rows {
+        let tool = g["tool_name"].as_str().unwrap_or("?");
+        let prefix = g["command_prefix"].as_str().unwrap_or("");
+        let what = if prefix.is_empty() {
+            tool.to_string()
+        } else {
+            format!("{tool} '{prefix}'")
+        };
+        println!(
+            "{:<38} {:<16} {:<28} {:<38} {}",
+            g["id"].as_str().unwrap_or("?"),
+            g["agent_name"].as_str().unwrap_or("?"),
+            what,
+            g["session_label"]
+                .as_str()
+                .or_else(|| g["session_id"].as_str())
+                .unwrap_or("?"),
+            g["expires_at"].as_str().unwrap_or("?"),
+        );
+    }
+}
+
+fn cmd_approvals_revoke(id: Option<&str>, all: bool, agent: Option<&str>, session: Option<&str>) {
+    let base = require_daemon("approvals revoke");
+    let client = daemon_client();
+    let request = match (id, all, agent, session) {
+        (Some(id), _, _, _) => client.delete(format!("{base}/api/permissions/grants/{id}")),
+        (None, true, _, _) => client
+            .delete(format!("{base}/api/permissions/grants"))
+            .json(&serde_json::json!({"all": true})),
+        (None, false, None, None) => {
+            ui::error("Say what to revoke: an allowance ID, --agent, --session, or --all.");
+            std::process::exit(1);
+        }
+        (None, false, agent, session) => {
+            let mut query: Vec<(&str, &str)> = Vec::new();
+            if let Some(a) = agent {
+                query.push(("agent_id", a));
+            }
+            if let Some(s) = session {
+                query.push(("session_id", s));
+            }
+            client
+                .delete(format!("{base}/api/permissions/grants"))
+                .query(&query)
+        }
+    };
+    let body = daemon_json(request.send());
+    if body.get("error").is_some() {
+        ui::error(&format!(
+            "Failed: {}",
+            body["error"].as_str().unwrap_or("?")
+        ));
+    } else if let Some(n) = body["revoked"].as_u64() {
+        ui::success(&format!("Revoked {n} allowance(s)."));
+    } else {
+        ui::success("Allowance revoked. That action asks first again.");
     }
 }
 

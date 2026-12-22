@@ -351,6 +351,22 @@ pub const COMMAND_REGISTRY: &[CommandDef] = &[
         surfaces: Surfaces::CHANNEL,
         requires_agent: false,
     },
+    CommandDef {
+        name: "allowances",
+        aliases: &[],
+        description: "List what is allowed for a conversation",
+        category: CommandCategory::Automation,
+        surfaces: Surfaces::CHANNEL,
+        requires_agent: false,
+    },
+    CommandDef {
+        name: "revoke",
+        aliases: &[],
+        description: "Revoke an allowance (/revoke <id>|all)",
+        category: CommandCategory::Automation,
+        surfaces: Surfaces::CHANNEL,
+        requires_agent: false,
+    },
     // ── Monitoring ─────────────────────────────────────────────────────────
     CommandDef {
         name: "budget",

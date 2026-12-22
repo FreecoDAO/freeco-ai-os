@@ -177,8 +177,6 @@ fn fixture() -> Fixture {
         budget_config: Arc::new(tokio::sync::RwLock::new(Default::default())),
         local_ai: std::sync::Arc::new(tokio::sync::RwLock::new(Default::default())),
         services: std::sync::Arc::new(tokio::sync::RwLock::new(Default::default())),
-        frozen: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        frozen_agents: std::sync::Arc::new(std::sync::Mutex::new(Default::default())),
         security: std::sync::Arc::new(freeco_api::security::SecurityService::default()),
     });
     Fixture {

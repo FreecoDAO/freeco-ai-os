@@ -7,6 +7,154 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- The dashboard STOP button now stops the whole system at once and keeps it
+  stopped. Before, it only refused new messages on about nine HTTP entry
+  points. Model calls already running carried on, and so did tools, cron
+  jobs, triggers, background loops, channels, webhooks, OFP peers and hands.
+  A daemon restart cleared it, and the approval prompt's "Pause" could turn
+  it off. Now one emergency-stop latch in the kernel covers everything:
+  - Every model call goes through the latch. Pressing STOP cancels any call
+    in flight and closes its connection to the provider. A CLI driver's
+    child process is killed.
+  - Every agent run, model call and tool is refused while the stop is on.
+    That covers cron jobs (manual runs too), trigger dispatch, heartbeat
+    recovery, hand activation and waking agents.
+  - Running agent turns are aborted and background loops stopped. Managed
+    processes, Python agents and sandbox `exec` calls are killed.
+  - Pending approvals are denied, and nothing can be approved while stopped
+    (the API answers 503).
+  - The stop is written to `estop.json` in the FreEco home before anything is
+    cancelled. A restart comes back stopped: hands, background loops, the OFP
+    node and the WhatsApp gateway do not start, and agents are not set
+    Running.
+- Resuming is owner-only and needs the body `{"confirm":"RESUME"}`. A stray
+  request or a misclick cannot restart the system.
+- "Allow always" is gone. It stored a permanent, global permission per agent
+  and tool that survived every new conversation and every restart, and a
+  stopped agent's grants were never removed. The button is now "Allow for
+  this conversation":
+  - It covers that agent, that conversation and that command prefix only.
+    Another conversation of the same agent is asked again.
+  - It is held in memory only and never written to disk, so a restart clears
+    every allowance.
+  - It ends when the conversation is reset, a new one is started (`/new`) or
+    it is deleted, when the agent is stopped, and after 12 hours at most.
+  - A request with no conversation (for example one made through
+    `POST /api/approvals`) can only be allowed once.
+  - While the emergency stop is on, no allowance counts.
+  - Granting and revoking an allowance are both written to the audit log.
+- An answer given to a parked approval in one conversation is no longer
+  reused by the same agent asking the same thing in another conversation.
+- The database upgrade (schema v19) deletes every stored global "Always
+  allow" grant. How many were removed is written to the log and to the audit
+  log, and those calls ask again once per conversation.
+- The kernel refuses to kill the protected main assistant, whoever asks: the
+  dashboard, the CLI (online or offline), the TUI or an agent's `agent_kill`
+  tool. Before, only the dashboard's delete and uninstall routes checked.
+  Pause it instead. An agent can no longer kill itself with `agent_kill`.
+
+### Added
+
+- "Emergency STOP" in the desktop tray menu. It stops the system in-process.
+- While the stop is on, a banner on every dashboard page says so. Resuming
+  asks for confirmation first.
+- Settings > Approvals lists the allowances in active conversations with the
+  agent, the conversation, the tool, the command prefix, when it was given
+  and when it expires. Each row has "Revoke" and "Revoke all for this
+  conversation", and the card has "Revoke all".
+- `DELETE /api/permissions/grants?agent_id=…&session_id=…` revokes every
+  allowance of one agent and/or one conversation, and `{"all": true}` (or
+  `?all=true`) revokes all of them. A bare DELETE revokes nothing.
+  `GET /api/permissions/grants` accepts the same filters.
+- Channel commands `/allowances` and `/revoke <id>|all`, for operators.
+- CLI commands `freeco-ai approvals grants` and
+  `freeco-ai approvals revoke <id> | --agent <id> | --session <id> | --all`.
+- A fresh installation starts one main agent, the "FreEco.AI Ethical
+  Concierge & Assistant" (`agents/freeco-concierge-assistant/agent.toml`,
+  embedded in the kernel). It creates, pauses, wakes and removes subagents,
+  hands out and checks work on the task board, sets up run schedules and
+  runs a periodic security self-check with the tools that exist
+  (`system_audit`, `agent_list`, `hand_status`, `schedule_list`, `cron_list`,
+  `skill_list`). It keeps the fixed id `builtin:assistant`. Existing
+  installations keep their agents unchanged.
+- CLI `freeco-ai agent pause <id>` and `freeco-ai agent resume <id>`.
+- TUI agent detail: `[p] Pause` next to `[k] Kill`.
+
+### Changed
+
+- `GET /api/system/freeze` reads the kernel latch and says when the stop was
+  engaged and by whom. `POST` reports how many runs it aborted, loops it
+  stopped and processes it killed.
+- A finished run no longer sets a Suspended agent back to Running.
+- `POST /api/approvals/{id}/approve` with `{"remember": true}` now means
+  "this conversation only". It also takes `"scope": "once"` or
+  `"scope": "session"`. Any other scope, such as `"always"`, is refused with
+  400.
+- Approval requests carry the conversation (`session_id`) they were made in.
+  The plain-language text offers "allow it for this conversation" only when
+  that is possible, and says when it ends and how to revoke it.
+- When the stop is released, cron jobs missed while stopped move to their
+  next time instead of all firing at once. Background loops start again.
+- "Stop" on an agent (`POST /api/agents/{id}/stop`, the chat stop button and
+  `/stop`) now cancels the run and pauses the agent. It never deletes it. On
+  an agent owned by a hand it pauses the hand. Before, it deactivated the
+  hand, which killed its agent.
+- `freeco-ai init` no longer copies about 37 agent templates into
+  `~/.freeco-ai/agents/`. Every manifest there starts at boot, so a fresh CLI
+  install ran all of them. The templates stay available from
+  `freeco-ai agent new` and the templates API.
+- The agent with the `ceo` role now also gets `agent_kill`, `agent_delegate`,
+  the task board (`task_post`, `task_list`, `task_claim`, `task_complete`) and
+  run schedules (`schedule_create`, `schedule_list`, `schedule_delete`,
+  `cron_list`, `cron_cancel`). `cron_create` stays off: its delivery can write
+  host files and message anyone without the approval gate.
+- The main chat (`/api/assistant`) picks the new main agent first, then
+  `freeco-ceo`.
+- `agent_kill` accepts an agent name as well as an id.
+- `/?widget=1` and `/?ask=…` links open the main agent in the Chat page.
+- The approval prompt's "Pause" button is now called "Emergency STOP". It
+  engages the emergency stop, which denies every waiting request, the one on
+  screen included. The old name suggested the request would be held open.
+- The agent that keeps the fixed id `builtin:assistant` stays protected from
+  deletion even after a rename. On an existing install that is the old
+  generic assistant; it was already protected by its name "assistant".
+
+### Removed
+
+- The API-only `frozen` flag. The kernel latch replaces it.
+- The `permission_grants` table and the store behind it. Allowances are no
+  longer kept in the database.
+- The floating "Ask Freeco" assistant widget (`static/js/pages/assistant.js`,
+  its markup and styles). The main agent lives in the Chat page, which
+  already has approvals, voice and dictation. The WebSocket `parallel` flag
+  that only the widget sent is gone too.
+
+### Fixed
+
+- The "Pause" option on an approval prompt (now "Emergency STOP") released
+  the emergency stop when it was already on. Now it can only engage it.
+- The floating assistant sent `scope: "always"` with "Allow always". The
+  server ignored that field. It now sends `{"remember": true}` only.
+- "Allow for this conversation" is shown only on requests that can be
+  remembered. Before, the button also appeared when the server had not said
+  either way.
+- A worker copy of the main assistant ("… Assistant worker N") counted as
+  protected because of its name, so it could never be deleted. Worker copies
+  are no longer protected.
+- "Revoke all for this conversation" in Settings > Approvals always failed
+  with 400. The dashboard sends a JSON content type with no body on a
+  DELETE, and the server rejected that empty body. The server now reads the
+  body itself and treats an empty one as "no body".
+- Pressing STOP while a release was in progress could leave the system
+  running in memory with `estop.json` still on disk. Engaging and releasing
+  the stop now happen one at a time. Pressing STOP again while stopped keeps
+  the first record on disk and in memory alike.
+- Cron jobs missed during the emergency stop are moved to their next time
+  before the stop is released, so a cron tick in between can no longer run
+  them all at once.
+
 ## [1.0.2] - 2026-12-22
 
 ### Security

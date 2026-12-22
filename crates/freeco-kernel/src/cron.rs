@@ -333,6 +333,26 @@ impl CronScheduler {
         due
     }
 
+    /// Move every overdue recurring job's `next_run` to its next time after
+    /// now, without running it. Called when the emergency stop is released,
+    /// so what was missed while stopped does not all fire at once. A one-off
+    /// `At` job keeps its time and runs once. Returns how many moved.
+    pub fn skip_missed(&self) -> usize {
+        let now = Utc::now();
+        let mut moved = 0;
+        for mut entry in self.jobs.iter_mut() {
+            let meta = entry.value_mut();
+            if matches!(meta.job.schedule, CronSchedule::At { .. }) {
+                continue;
+            }
+            if meta.job.enabled && meta.job.next_run.map(|t| t <= now).unwrap_or(false) {
+                meta.job.next_run = Some(compute_next_run_after(&meta.job.schedule, now));
+                moved += 1;
+            }
+        }
+        moved
+    }
+
     /// Atomically look up a job, verify it is enabled, pre-advance `next_run`
     /// if overdue, and return a snapshot of the job for execution.
     ///
@@ -731,6 +751,19 @@ mod tests {
         let due = sched.due_jobs();
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].name, "enabled-due");
+    }
+
+    #[test]
+    fn skip_missed_moves_overdue_jobs_into_the_future() {
+        let (sched, _tmp) = make_scheduler(100);
+        let agent = AgentId::new();
+        let id = sched.add_job(make_job(agent), false).unwrap();
+        if let Some(mut meta) = sched.jobs.get_mut(&id) {
+            meta.job.next_run = Some(Utc::now() - Duration::seconds(600));
+        }
+        assert_eq!(sched.skip_missed(), 1);
+        assert!(sched.due_jobs().is_empty());
+        assert!(sched.get_job(id).unwrap().next_run.unwrap() > Utc::now());
     }
 
     #[test]

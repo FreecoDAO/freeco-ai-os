@@ -215,6 +215,8 @@ impl LlmDriver for QwenCodeDriver {
         }
 
         Self::apply_env_filter(&mut cmd);
+        // A dropped call (emergency stop) kills the CLI child.
+        cmd.kill_on_drop(true);
 
         cmd.stdout(std::process::Stdio::piped());
         cmd.stderr(std::process::Stdio::piped());
@@ -303,6 +305,8 @@ impl LlmDriver for QwenCodeDriver {
         }
 
         Self::apply_env_filter(&mut cmd);
+        // A dropped call (emergency stop) kills the CLI child.
+        cmd.kill_on_drop(true);
 
         cmd.stdout(std::process::Stdio::piped());
         cmd.stderr(std::process::Stdio::piped());

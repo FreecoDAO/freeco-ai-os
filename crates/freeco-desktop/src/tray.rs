@@ -30,6 +30,9 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // Action items
     let show = MenuItem::with_id(app, "show", "Show Window", true, None::<&str>)?;
     let browser = MenuItem::with_id(app, "browser", "Open in Browser", true, None::<&str>)?;
+    // Halts the whole system in-process: model connections cut, runs
+    // aborted, nothing starts until the owner resumes from the dashboard.
+    let estop = MenuItem::with_id(app, "estop", "Emergency STOP", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
 
     // Informational items (disabled — display only)
@@ -92,6 +95,7 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         &[
             &show,
             &browser,
+            &estop,
             &sep1,
             &agents_info,
             &status_info,
@@ -190,6 +194,34 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                 });
+            }
+            "estop" => {
+                if let Some(ks) = app.try_state::<crate::KernelState>() {
+                    let kernel = ks.kernel.clone();
+                    let app_handle = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let report = kernel
+                            .engage_emergency_stop("tray", "Emergency STOP from the tray")
+                            .await;
+                        warn!(
+                            runs_aborted = report.runs_aborted,
+                            "Emergency stop engaged from the system tray"
+                        );
+                        let body = if report.persisted {
+                            "Everything is halted. Resume from the dashboard's STOP button."
+                        } else {
+                            "Everything is halted, but the stop could not be saved to disk and will not survive a restart."
+                        };
+                        let _ = app_handle
+                            .notification()
+                            .builder()
+                            .title("Emergency STOP engaged")
+                            .body(body)
+                            .show();
+                    });
+                } else {
+                    warn!("Emergency STOP requested from the tray, but the kernel is not running");
+                }
             }
             "open_config" => {
                 let dir = freeco_ai_home();

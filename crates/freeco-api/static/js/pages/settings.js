@@ -15,7 +15,7 @@ function settingsPage() {
     usersLoadError: '',
     usersMsg: '',
     usersBusy: false,
-    // Approvals: remembered "Always allow" answers (permission grants)
+    // Approvals: "Allow for this conversation" answers (in memory, revocable)
     grants: [],
     grantsLoadError: '',
     sysInfo: {},
@@ -1446,7 +1446,7 @@ function settingsPage() {
       });
     },
 
-    // -- Approvals (permission grants) --
+    // -- Approvals ("Allow for this conversation" allowances) --
     async loadGrants() {
       this.grantsLoadError = '';
       try {
@@ -1471,6 +1471,36 @@ function settingsPage() {
         try {
           await FreecoAPI.del('/api/permissions/grants/' + encodeURIComponent(g.id));
           FreecoToast.success('Revoked. The next call will ask again.');
+          await self.loadGrants();
+        } catch(e) {
+          FreecoToast.error(e.message || 'Could not revoke');
+        }
+      });
+    },
+
+    // Withdraw everything allowed in the conversation this row belongs to.
+    revokeSessionGrants(g) {
+      var self = this;
+      var label = g.session_label || ('conversation ' + String(g.session_id || '').slice(-8));
+      FreecoToast.confirm('Revoke all for this conversation', 'Ask again before anything allowed in ' + label + ' runs?', async function() {
+        try {
+          var q = '?agent_id=' + encodeURIComponent(g.agent_id) + '&session_id=' + encodeURIComponent(g.session_id);
+          var r = await FreecoAPI.del('/api/permissions/grants' + q);
+          FreecoToast.success('Revoked ' + ((r && r.revoked) || 0) + '. The next calls will ask again.');
+          await self.loadGrants();
+        } catch(e) {
+          FreecoToast.error(e.message || 'Could not revoke');
+        }
+      });
+    },
+
+    // Withdraw every allowance in every conversation.
+    revokeAllGrants() {
+      var self = this;
+      FreecoToast.confirm('Revoke all', 'Withdraw every allowance? Every gated action will ask first again.', async function() {
+        try {
+          var r = await FreecoAPI.del('/api/permissions/grants', { all: true });
+          FreecoToast.success('Revoked ' + ((r && r.revoked) || 0) + '. Every gated action asks first again.');
           await self.loadGrants();
         } catch(e) {
           FreecoToast.error(e.message || 'Could not revoke');

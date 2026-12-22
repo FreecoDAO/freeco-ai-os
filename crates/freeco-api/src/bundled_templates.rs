@@ -1,5 +1,6 @@
 //! Compile-time embedded agent templates, mirrored from the repo's `agents/`
-//! directory (same files the CLI embeds via `install_bundled_agents`).
+//! directory (same files the CLI embeds in `bundled_agents()`, used by `agent new`
+//! and its templates).
 //!
 //! The templates API merges these with `$FREECO_AI_HOME/agents/` so that
 //! templates added in a new release are visible immediately after updating —

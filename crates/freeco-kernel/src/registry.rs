@@ -61,6 +61,22 @@ impl AgentRegistry {
         Ok(())
     }
 
+    /// After a run finished: refresh `last_active` and mark the agent
+    /// Running -- unless it is Suspended. A suspended agent (paused by the
+    /// owner or by the emergency stop) stays suspended; a run that finished
+    /// must not undo that.
+    pub fn mark_ran(&self, id: AgentId) -> FreecoResult<()> {
+        let mut entry = self
+            .agents
+            .get_mut(&id)
+            .ok_or_else(|| FreecoError::AgentNotFound(id.to_string()))?;
+        if entry.state != AgentState::Suspended {
+            entry.state = AgentState::Running;
+        }
+        entry.last_active = chrono::Utc::now();
+        Ok(())
+    }
+
     /// Update agent operational mode.
     pub fn set_mode(&self, id: AgentId, mode: AgentMode) -> FreecoResult<()> {
         let mut entry = self
@@ -504,6 +520,20 @@ mod tests {
         let id = entry.id;
         registry.register(entry).unwrap();
         assert!(registry.get(id).is_some());
+    }
+
+    #[test]
+    fn mark_ran_keeps_a_suspended_agent_suspended() {
+        let registry = AgentRegistry::new();
+        let entry = test_entry("paused");
+        let id = entry.id;
+        registry.register(entry).unwrap();
+        registry.set_state(id, AgentState::Suspended).unwrap();
+        registry.mark_ran(id).unwrap();
+        assert_eq!(registry.get(id).unwrap().state, AgentState::Suspended);
+        registry.set_state(id, AgentState::Crashed).unwrap();
+        registry.mark_ran(id).unwrap();
+        assert_eq!(registry.get(id).unwrap().state, AgentState::Running);
     }
 
     #[test]
