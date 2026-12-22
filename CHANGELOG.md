@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-22
+
 ### Security
 
 - wasmtime 50.0.4 → 50.0.5 for RUSTSEC-2026-0691, -0692 and -0693 (a Wasm
