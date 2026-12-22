@@ -283,8 +283,13 @@ fn local_api_url(api_listen: &str) -> String {
 /// The running supervisor: the task that keeps one gateway process alive.
 struct Supervisor {
     stop: tokio::sync::watch::Sender<bool>,
-    task: tokio::task::JoinHandle<()>,
+    /// Ends with `true` when the supervisor stopped because the emergency
+    /// stop was engaged, `false` for any other reason.
+    task: tokio::task::JoinHandle<bool>,
     settings: GatewaySettings,
+    /// The config it was started from, so the emergency stop can bring it
+    /// back exactly as it was.
+    config: WhatsAppConfig,
 }
 
 static SUPERVISOR: Mutex<Option<Supervisor>> = Mutex::new(None);
@@ -293,6 +298,94 @@ static SUPERVISOR: Mutex<Option<Supervisor>> = Mutex::new(None);
 fn apply_lock() -> &'static tokio::sync::Mutex<()> {
     static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// Remember the config a gateway stopped by the emergency stop should come
+/// back with. `None` (WhatsApp no longer configured) clears it.
+fn remember_halted_config(kernel: &super::kernel::FreecoKernel, wa_config: Option<WhatsAppConfig>) {
+    *kernel
+        .whatsapp_halted_config
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = wa_config;
+}
+
+/// Take the config the emergency stop held back, if any.
+fn take_halted_config(kernel: &super::kernel::FreecoKernel) -> Option<WhatsAppConfig> {
+    kernel
+        .whatsapp_halted_config
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take()
+}
+
+/// Stop the gateway for the emergency stop: its supervisor is told to stop
+/// (which kills the Node process and ends the restart loop), and the config
+/// it ran with is kept so [`resume_after_emergency_stop`] can start it again.
+///
+/// Returns `true` when a gateway supervisor was running.
+pub async fn stop_for_emergency_stop(kernel: &super::kernel::FreecoKernel) -> bool {
+    // Kill the Node process tree first, as shutdown does, so it stops at
+    // once even if the supervisor is slow to notice.
+    let pid = kernel.whatsapp_gateway_pid.lock().ok().and_then(|g| *g);
+    if let Some(pid) = pid {
+        info!("Emergency stop: killing the WhatsApp Web gateway (PID {pid})");
+        kill_gateway_pid(pid);
+    }
+    // An apply in progress (an `npm install` can take minutes) must not hold
+    // the stop up: wait briefly for it, then go on without the lock. An
+    // apply that finishes later sees the stop and starts nothing.
+    let _one_at_a_time = tokio::time::timeout(Duration::from_secs(3), apply_lock().lock())
+        .await
+        .ok();
+    let previous = SUPERVISOR.lock().unwrap_or_else(|p| p.into_inner()).take();
+    let Some(previous) = previous else {
+        return false;
+    };
+    // The config it was started from. A reload while engaged replaces it.
+    remember_halted_config(kernel, Some(previous.config.clone()));
+    info!("Emergency stop: stopping the WhatsApp Web gateway");
+    let _ = previous.stop.send(true);
+    let _ = previous.task.await;
+    // The supervisor clears the PID when it stops the child; make sure.
+    if let Ok(mut guard) = kernel.whatsapp_gateway_pid.lock() {
+        *guard = None;
+    }
+    set_status(GatewayProcess::Stopped, 0);
+    true
+}
+
+/// Start the gateway the emergency stop stopped (or held back), if any.
+pub async fn resume_after_emergency_stop(kernel: &Arc<super::kernel::FreecoKernel>) {
+    if let Some(wa) = take_halted_config(kernel) {
+        info!("Emergency stop released: starting the WhatsApp Web gateway again");
+        apply_whatsapp_config(kernel, Some(wa)).await;
+        return;
+    }
+    // A gateway started just as the stop was engaged can miss it: its
+    // supervisor was stored after the stop looked, then saw the stop and
+    // ended, so no config was kept. Start it again from its own config.
+    if let Some(wa) = take_estop_halted_supervisor().await {
+        info!("Emergency stop released: starting the WhatsApp Web gateway again");
+        apply_whatsapp_config(kernel, Some(wa)).await;
+    }
+}
+
+/// Take the stored supervisor if it already ended because of the emergency
+/// stop, and return the config it ran with. A running supervisor is left
+/// alone; one that ended for another reason is dropped and returns `None`.
+async fn take_estop_halted_supervisor() -> Option<WhatsAppConfig> {
+    let finished = {
+        let mut guard = SUPERVISOR.lock().unwrap_or_else(|p| p.into_inner());
+        match guard.as_ref() {
+            Some(running) if running.task.is_finished() => guard.take(),
+            _ => None,
+        }
+    }?;
+    // A task that already ended: awaiting it returns at once. One that ended
+    // for another reason needs nothing kept: the next apply starts afresh
+    // either way, as it does for any finished supervisor.
+    let halted_by_estop = finished.task.await.unwrap_or(false);
+    halted_by_estop.then_some(finished.config)
 }
 
 /// Start the WhatsApp Web gateway at boot, if `[channels.whatsapp]` is configured.
@@ -320,6 +413,28 @@ pub async fn apply_whatsapp_config(
     wa_config: Option<WhatsAppConfig>,
 ) {
     let _one_at_a_time = apply_lock().lock().await;
+
+    // While the emergency stop is engaged nothing starts: any running
+    // gateway is stopped and the wanted config is kept for the release.
+    if kernel.estop.is_engaged() {
+        let previous = SUPERVISOR.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(previous) = previous {
+            let _ = previous.stop.send(true);
+            let _ = previous.task.await;
+        }
+        let configured = wa_config.is_some();
+        remember_halted_config(kernel, wa_config);
+        set_status(
+            if configured {
+                GatewayProcess::Stopped
+            } else {
+                GatewayProcess::NotConfigured
+            },
+            0,
+        );
+        info!("Emergency stop engaged: the WhatsApp Web gateway starts when the owner resumes");
+        return;
+    }
 
     let wanted = wa_config
         .as_ref()
@@ -404,6 +519,14 @@ pub async fn apply_whatsapp_config(
     std::env::set_var("WHATSAPP_GATEWAY_TOKEN", &gateway_token);
     info!("WHATSAPP_WEB_GATEWAY_URL set to http://127.0.0.1:{port}");
 
+    // The emergency stop may have been engaged while Node was checked or
+    // the gateway installed: keep the config for the release, start nothing.
+    if kernel.estop.is_engaged() {
+        remember_halted_config(kernel, Some(wa));
+        set_status(GatewayProcess::Stopped, 0);
+        return;
+    }
+
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(supervise(
         Arc::downgrade(kernel),
@@ -418,11 +541,14 @@ pub async fn apply_whatsapp_config(
         stop: stop_tx,
         task,
         settings,
+        config: wa,
     });
 }
 
 /// Keep one gateway process running until told to stop, the daemon shuts
 /// down, or it crashed `MAX_RESTARTS` times in a row.
+///
+/// Returns `true` when it ended because the emergency stop was engaged.
 async fn supervise(
     kernel_weak: std::sync::Weak<super::kernel::FreecoKernel>,
     gateway_pid: Arc<Mutex<Option<u32>>>,
@@ -431,11 +557,18 @@ async fn supervise(
     gateway_token: String,
     settings: GatewaySettings,
     mut stop_rx: tokio::sync::watch::Receiver<bool>,
-) {
+) -> bool {
     let mut restarts = 0u32;
 
     loop {
         let node_cmd = if cfg!(windows) { "node.exe" } else { "node" };
+
+        // No (re)start while the emergency stop is engaged.
+        if halted(&kernel_weak) {
+            info!("WhatsApp gateway not restarted: emergency stop engaged");
+            set_status(GatewayProcess::Stopped, 0);
+            return true;
+        }
 
         info!("Starting WhatsApp Web gateway (attempt {})", restarts + 1);
 
@@ -461,7 +594,7 @@ async fn supervise(
             Err(e) => {
                 warn!("Failed to spawn WhatsApp gateway: {e}");
                 set_status(GatewayProcess::Stopped, restarts);
-                return;
+                return false;
             }
         };
 
@@ -486,8 +619,19 @@ async fn supervise(
             }
             set_status(GatewayProcess::Stopped, 0);
             info!("WhatsApp gateway stopped");
-            return;
+            return false;
         };
+
+        // Killed by the emergency stop: not a crash, so no restart and no
+        // crash alert.
+        if halted(&kernel_weak) {
+            if let Ok(mut guard) = gateway_pid.lock() {
+                *guard = None;
+            }
+            set_status(GatewayProcess::Stopped, 0);
+            info!("WhatsApp gateway stopped by the emergency stop");
+            return true;
+        }
 
         let last_exit;
         match waited {
@@ -503,20 +647,20 @@ async fn supervise(
                     None => {
                         info!("WhatsApp gateway exited (kernel dropped)");
                         set_status(GatewayProcess::Stopped, 0);
-                        return;
+                        return false;
                     }
                 };
 
                 if kernel.supervisor.is_shutting_down() {
                     info!("WhatsApp gateway stopped (daemon shutting down)");
                     set_status(GatewayProcess::Stopped, 0);
-                    return;
+                    return false;
                 }
 
                 if status.success() {
                     info!("WhatsApp gateway exited cleanly");
                     set_status(GatewayProcess::Stopped, 0);
-                    return;
+                    return false;
                 }
 
                 if started.elapsed() >= STABLE_RUN {
@@ -542,7 +686,7 @@ async fn supervise(
             warn!("WhatsApp gateway exceeded max restarts ({MAX_RESTARTS}), giving up");
             set_status(GatewayProcess::GaveUp, restarts);
             alert_owner_and_supervisor(&kernel_weak, gave_up_alert(&last_exit));
-            return;
+            return false;
         }
         if restarts == ALERT_AFTER_CRASHES {
             alert_owner_and_supervisor(&kernel_weak, still_retrying_alert(restarts, &last_exit));
@@ -556,10 +700,34 @@ async fn supervise(
             _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
             _ = stop_rx.changed() => {
                 set_status(GatewayProcess::Stopped, 0);
-                return;
+                return false;
             }
         }
     }
+}
+
+/// Best-effort kill of the gateway process (and, on Windows, its tree).
+pub fn kill_gateway_pid(pid: u32) {
+    #[cfg(unix)]
+    {
+        unsafe {
+            libc::kill(pid as i32, libc::SIGTERM);
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+/// Whether the kernel's emergency stop is engaged (a dropped kernel counts
+/// as not engaged; the loop ends on its own then).
+fn halted(kernel_weak: &std::sync::Weak<super::kernel::FreecoKernel>) -> bool {
+    kernel_weak.upgrade().is_some_and(|k| k.estop.is_engaged())
 }
 
 /// Seconds to wait before restart number `restarts` (1-based).
@@ -648,6 +816,12 @@ fn alert_owner_and_supervisor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dropped_kernel_is_not_halted() {
+        let weak: std::sync::Weak<super::super::kernel::FreecoKernel> = std::sync::Weak::new();
+        assert!(!halted(&weak));
+    }
 
     #[test]
     fn test_embedded_files_not_empty() {
@@ -831,5 +1005,44 @@ mod tests {
         assert!(gave_up.contains("EADDRINUSE"));
         assert!(gave_up.contains("Restart FreEco.ai"));
         assert!(gave_up.contains("scan a new QR code"));
+    }
+
+    /// One test, so nothing else touches the shared supervisor slot meanwhile.
+    #[tokio::test]
+    async fn release_restarts_only_a_supervisor_the_estop_ended() {
+        async fn store_finished(halted_by_estop: bool, owner: &str) {
+            let (stop, _rx) = tokio::sync::watch::channel(false);
+            let task = tokio::spawn(async move { halted_by_estop });
+            while !task.is_finished() {
+                tokio::task::yield_now().await;
+            }
+            let config = WhatsAppConfig {
+                owner_number: Some(owner.to_string()),
+                ..WhatsAppConfig::default()
+            };
+            *SUPERVISOR.lock().unwrap_or_else(|p| p.into_inner()) = Some(Supervisor {
+                stop,
+                task,
+                settings: gateway_settings("127.0.0.1:4200", "", &config),
+                config,
+            });
+        }
+
+        // Ended because the stop was engaged before it could be recorded:
+        // its config comes back for the release.
+        store_finished(true, "+41790000001").await;
+        let back = take_estop_halted_supervisor().await;
+        assert_eq!(
+            back.and_then(|c| c.owner_number).as_deref(),
+            Some("+41790000001")
+        );
+        assert!(SUPERVISOR.lock().unwrap().is_none());
+
+        // Ended for another reason (crashes, clean exit): nothing to restart.
+        store_finished(false, "+41790000002").await;
+        assert!(take_estop_halted_supervisor().await.is_none());
+
+        // Nothing stored: nothing to restart.
+        assert!(take_estop_halted_supervisor().await.is_none());
     }
 }

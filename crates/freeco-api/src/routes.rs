@@ -10252,7 +10252,12 @@ pub async fn get_assistant(State(state): State<Arc<AppState>>) -> impl IntoRespo
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({
                 "error": "no assistant registered",
-                "create_template": "freeco-concierge",
+                // The main agent a fresh installation starts with.
+                "expected": freeco_kernel::kernel::MAIN_ASSISTANT_NAME,
+                "hint": format!(
+                    "The main agent, {}, is not registered.",
+                    freeco_kernel::kernel::MAIN_ASSISTANT_NAME
+                ),
             })),
         ),
     }
@@ -10906,6 +10911,11 @@ pub async fn test_provider(
 
     match freeco_kernel_runtime::drivers::create_driver(&driver_config) {
         Ok(driver) => {
+            // Even a one-token test call obeys the emergency stop.
+            let driver = freeco_kernel_runtime::drivers::latched::LatchedDriver::wrap(
+                driver,
+                Arc::clone(&state.kernel.estop),
+            );
             // Send a minimal completion request to test connectivity
             let test_req = freeco_kernel_runtime::llm_driver::CompletionRequest {
                 model: default_model.clone(),
@@ -17310,19 +17320,54 @@ pub async fn get_freeze(State(state): State<Arc<AppState>>) -> impl IntoResponse
 ///
 /// Engaging is never refused: anyone who can reach the dashboard may stop
 /// the system. Only releasing is owner-only.
-pub async fn freeze_system(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let report = state
-        .kernel
-        .engage_emergency_stop("dashboard", "STOP pressed")
-        .await;
+pub async fn freeze_system(
+    State(state): State<Arc<AppState>>,
+    body: axum::body::Bytes,
+) -> impl IntoResponse {
+    let (actor, reason) = freeze_actor_and_reason(&body);
+    let report = state.kernel.engage_emergency_stop(actor, &reason).await;
     Json(serde_json::json!({
         "frozen": true,
         "persisted": report.persisted,
         "runs_aborted": report.runs_aborted,
         "loops_stopped": report.loops_stopped,
         "processes_killed": report.processes_killed,
+        "sandboxes_cleared": report.sandboxes_cleared,
+        "whatsapp_stopped": report.whatsapp_stopped,
         "suspended": report.agents_suspended,
     }))
+}
+
+/// Who engaged the stop and why, from an optional `{"actor","reason"}` body
+/// (the CLI sends one; the dashboard sends none). The actor is one of a fixed
+/// few names, so the audit log cannot be filled with arbitrary text; the
+/// reason is trimmed and capped.
+///
+/// The actor is the caller's own claim and is not checked: engaging needs
+/// no login, so any caller can say it is the CLI. It records which control
+/// the owner says was used, not proof of who sent the request.
+fn freeze_actor_and_reason(body: &[u8]) -> (&'static str, String) {
+    const DEFAULT_REASON: &str = "STOP pressed";
+    let v = serde_json::from_slice::<serde_json::Value>(body).unwrap_or_default();
+    let actor = match v.get("actor").and_then(|a| a.as_str()).map(str::trim) {
+        Some("cli") => "cli",
+        Some("tray") => "tray",
+        Some("hotkey") => "hotkey",
+        _ => "dashboard",
+    };
+    let reason: String = v
+        .get("reason")
+        .and_then(|r| r.as_str())
+        .map(|r| {
+            r.trim()
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(200)
+                .collect()
+        })
+        .filter(|r: &String| !r.is_empty())
+        .unwrap_or_else(|| DEFAULT_REASON.to_string());
+    (actor, reason)
 }
 
 /// The confirmation a release must carry: `{"confirm":"RESUME"}`.
@@ -17366,6 +17411,36 @@ pub async fn unfreeze_system(
             Json(serde_json::json!({"error": e.to_string(), "frozen": true})),
         )
             .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod freeze_body_tests {
+    use super::freeze_actor_and_reason;
+
+    #[test]
+    fn no_body_is_the_dashboard() {
+        assert_eq!(
+            freeze_actor_and_reason(b""),
+            ("dashboard", "STOP pressed".to_string())
+        );
+    }
+
+    #[test]
+    fn the_cli_names_itself_and_its_reason() {
+        let (actor, reason) =
+            freeze_actor_and_reason(br#"{"actor":"cli","reason":"  runaway agent  "}"#);
+        assert_eq!(actor, "cli");
+        assert_eq!(reason, "runaway agent");
+    }
+
+    #[test]
+    fn unknown_actors_and_long_reasons_are_tamed() {
+        let long = "x".repeat(500);
+        let body = format!(r#"{{"actor":"<script>","reason":"{long}"}}"#);
+        let (actor, reason) = freeze_actor_and_reason(body.as_bytes());
+        assert_eq!(actor, "dashboard");
+        assert_eq!(reason.chars().count(), 200);
     }
 }
 

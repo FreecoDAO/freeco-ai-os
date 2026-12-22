@@ -31,6 +31,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     Running.
 - Resuming is owner-only and needs the body `{"confirm":"RESUME"}`. A stray
   request or a misclick cannot restart the system.
+- The emergency stop now also covers what it missed before:
+  - Backup models the agent loop starts when the main model fails obey it.
+    Before, a backup model could still be called while the stop was on.
+    The provider "test" button's call obeys it too.
+  - Processes inside FreEco's agent sandbox containers are killed. Only
+    containers with FreEco's sandbox label are touched, never the daemon's
+    own container or any other.
+  - Claude Code calls running inside their container (`podman:<name>`) are
+    killed inside the container. Killing the `podman exec` client alone
+    left them running.
+  - The WhatsApp gateway is stopped and does not restart while the stop is
+    on, even after a channel reload. Releasing the stop starts it again
+    with the settings it had.
+  - A gateway that was just starting when STOP was pressed also comes back
+    on release. Before, it could miss the stop's record and stay off until
+    the next channel reload.
+  - Sandbox containers are cleared all at the same time, so many stuck
+    sandboxes no longer make the stop take longer.
+  - `freeco-ai estop` waits up to 60 seconds for the daemon. If it gets no
+    answer in time but the daemon reports the stop as on, it says so and
+    leaves the daemon running instead of killing it.
+  - The `actor` sent with a stop (`cli`, `tray`, `hotkey`) is documented as
+    the caller's own claim. It is not checked, because stopping needs no
+    login.
 - "Allow always" is gone. It stored a permanent, global permission per agent
   and tool that survived every new conversation and every restart, and a
   stopped agent's grants were never removed. The button is now "Allow for
@@ -58,6 +82,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - "Emergency STOP" in the desktop tray menu. It stops the system in-process.
+- The desktop shortcut `Ctrl+Shift+Alt+S` engages the emergency stop at once,
+  without opening the window.
+- CLI `freeco-ai estop` stops everything. If the daemon does not answer, it
+  writes the stop to disk and kills the daemon, so FreEco comes back
+  stopped. `freeco-ai resume` releases the stop and asks you to type RESUME
+  first unless `--yes` is given. `freeco-ai status` shows whether the stop
+  is on.
+- In Chat, Stop now says the agent is paused and that sending a message or
+  pressing Resume brings it back.
 - While the stop is on, a banner on every dashboard page says so. Resuming
   asks for confirmation first.
 - Settings > Approvals lists the allowances in active conversations with the
@@ -133,6 +166,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `freeco-ai approvals list` works again. The API answers
+  `{"approvals":[...]}`, which the command did not read, and it now shows
+  only the requests still pending.
+- When the main agent is missing, `GET /api/assistant` names it ("FreEco.AI
+  Ethical Concierge & Assistant") instead of the old `freeco-concierge`
+  template.
+- The configured default model is applied again at every start to the
+  Ethical Concierge as shipped, the same as to the old generic assistant.
+  Before, changing the default model in config.toml did not reach it.
 - The "Pause" option on an approval prompt (now "Emergency STOP") released
   the emergency stop when it was already on. Now it can only engage it.
 - The floating assistant sent `scope: "always"` with "Allow always". The

@@ -130,6 +130,12 @@ pub struct EstopReport {
     pub processes_killed: usize,
     /// Running agents marked Suspended.
     pub agents_suspended: usize,
+    /// Agent sandbox containers whose processes were killed, plus Claude
+    /// Code containers whose in-container CLI calls were killed.
+    pub sandboxes_cleared: usize,
+    /// The WhatsApp gateway was running and was stopped (it starts again
+    /// on release).
+    pub whatsapp_stopped: bool,
 }
 
 pub struct FreecoKernel {
@@ -253,6 +259,10 @@ pub struct FreecoKernel {
     pub booted_at: std::time::Instant,
     /// WhatsApp Web gateway child process PID (for shutdown cleanup).
     pub whatsapp_gateway_pid: Arc<std::sync::Mutex<Option<u32>>>,
+    /// The WhatsApp config the emergency stop stopped the gateway with (or
+    /// held back from a channel reload while engaged); releasing the stop
+    /// starts the gateway again with it.
+    pub whatsapp_halted_config: std::sync::Mutex<Option<freeco_types::config::WhatsAppConfig>>,
     /// Channel adapters registered at bridge startup (for proactive `channel_send` tool).
     pub channel_adapters: dashmap::DashMap<String, Arc<dyn freeco_channels::types::ChannelAdapter>>,
     /// Hot-reloadable default model override (set via config hot-reload, read at agent spawn).
@@ -1599,6 +1609,7 @@ impl FreecoKernel {
             peer_node: OnceLock::new(),
             booted_at: std::time::Instant::now(),
             whatsapp_gateway_pid: Arc::new(std::sync::Mutex::new(None)),
+            whatsapp_halted_config: std::sync::Mutex::new(None),
             channel_adapters: dashmap::DashMap::new(),
             default_model_override: std::sync::RwLock::new(None),
             fallback_providers_override: std::sync::RwLock::new(None),
@@ -1803,16 +1814,20 @@ impl FreecoKernel {
                     //
                     // Two cases:
                     // 1. Agent has empty/default provider → always apply default_model
-                    // 2. Agent named "assistant" (auto-spawned) → update to match
-                    //    default_model so config.toml changes take effect on restart
+                    // 2. An auto-spawned main agent -- the generic "assistant"
+                    //    or the Ethical Concierge, either still as shipped --
+                    //    → update to match default_model so config.toml
+                    //    changes take effect on restart
                     {
                         let dm = &kernel.config.default_model;
                         let is_default_provider = restored_entry.manifest.model.provider.is_empty()
                             || restored_entry.manifest.model.provider == "default";
                         let is_default_model = restored_entry.manifest.model.model.is_empty()
                             || restored_entry.manifest.model.model == "default";
-                        let is_auto_spawned = restored_entry.name == "assistant"
-                            && restored_entry.manifest.description == "General-purpose assistant";
+                        let is_auto_spawned = follows_default_model(
+                            &restored_entry.name,
+                            &restored_entry.manifest.description,
+                        );
                         if is_default_provider && is_default_model || is_auto_spawned {
                             if !dm.provider.is_empty() {
                                 restored_entry.manifest.model.provider = dm.provider.clone();
@@ -5193,7 +5208,17 @@ impl FreecoKernel {
         }
 
         let loops_stopped = self.background.stop_all();
-        let processes_killed = self.process_manager.kill_all().await;
+        // Managed processes, the processes inside FreEco's agent sandboxes,
+        // Claude Code calls running inside their container (killing the
+        // `exec` client does not end them) and the WhatsApp gateway (with
+        // its restart loop), all at once.
+        let (processes_killed, sandboxes, cli_containers, whatsapp_stopped) = tokio::join!(
+            self.process_manager.kill_all(),
+            freeco_kernel_runtime::docker_sandbox::kill_sandbox_processes(),
+            drivers::claude_code::kill_container_calls(),
+            crate::whatsapp_gateway::stop_for_emergency_stop(self),
+        );
+        let sandboxes_cleared = sandboxes + cli_containers;
 
         let mut agents_suspended = 0;
         for entry in self.registry.list() {
@@ -5210,6 +5235,7 @@ impl FreecoKernel {
             format!(
                 "emergency stop engaged by {actor}: {reason} (runs aborted {runs_aborted}, \
                  loops stopped {loops_stopped}, processes killed {processes_killed}, \
+                 sandboxes cleared {sandboxes_cleared}, whatsapp stopped {whatsapp_stopped}, \
                  agents suspended {agents_suspended})"
             ),
             if persisted { "ok" } else { "ok, not persisted" },
@@ -5219,6 +5245,8 @@ impl FreecoKernel {
             runs_aborted,
             loops_stopped,
             processes_killed,
+            sandboxes_cleared,
+            whatsapp_stopped,
             agents_suspended,
             persisted,
             "EMERGENCY STOP engaged"
@@ -5231,6 +5259,8 @@ impl FreecoKernel {
             loops_stopped,
             processes_killed,
             agents_suspended,
+            sandboxes_cleared,
+            whatsapp_stopped,
         }
     }
 
@@ -5287,6 +5317,14 @@ impl FreecoKernel {
             self.start_autonomous_work();
         } else {
             self.restart_background_loops();
+        }
+        // The WhatsApp gateway the stop stopped (or held back from a channel
+        // reload) starts again with the config it had.
+        {
+            let kernel = Arc::clone(self);
+            tokio::spawn(async move {
+                crate::whatsapp_gateway::resume_after_emergency_stop(&kernel).await;
+            });
         }
 
         self.audit_log.record(
@@ -7828,20 +7866,7 @@ impl FreecoKernel {
             if let Some(pid) = *guard {
                 info!("Stopping WhatsApp Web gateway (PID {pid})...");
                 // Best-effort kill — don't block shutdown on failure
-                #[cfg(unix)]
-                {
-                    unsafe {
-                        libc::kill(pid as i32, libc::SIGTERM);
-                    }
-                }
-                #[cfg(windows)]
-                {
-                    let _ = std::process::Command::new("taskkill")
-                        .args(["/PID", &pid.to_string(), "/T", "/F"])
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .status();
-                }
+                crate::whatsapp_gateway::kill_gateway_pid(pid);
             }
         }
 
@@ -10109,6 +10134,23 @@ pub fn main_assistant_manifest() -> AgentManifest {
     }
 }
 
+/// Whether a restored agent is an auto-spawned main agent still as shipped,
+/// so the configured default model is re-applied to it at every boot: the
+/// generic `assistant` ("General-purpose assistant") or the Ethical
+/// Concierge with its shipped description. An agent the owner renamed or
+/// re-described keeps the model it has.
+pub fn follows_default_model(name: &str, description: &str) -> bool {
+    static CONCIERGE_DESCRIPTION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if name == "assistant" && description == "General-purpose assistant" {
+        return true;
+    }
+    name == MAIN_ASSISTANT_NAME
+        && description
+            == CONCIERGE_DESCRIPTION
+                .get_or_init(|| main_assistant_manifest().description)
+                .as_str()
+}
+
 /// A well-known agent ID used for shared memory operations across agents.
 /// This is a fixed UUID so all agents read/write to the same namespace.
 pub fn shared_memory_agent_id() -> AgentId {
@@ -10641,6 +10683,7 @@ impl FreecoKernel {
     /// Put one call to the owner and wait for the answer. `ask_first` is the
     /// reason of a hand's `[[ask_first]]` rule: it is shown as the
     /// consequence, and the call is marked as not reversible.
+    #[allow(clippy::too_many_arguments)]
     async fn ask_owner(
         &self,
         agent_id: &str,
@@ -15959,6 +16002,45 @@ system_prompt = "You are a test agent."
     // Emergency stop
     // -----------------------------------------------------------------------
 
+    #[test]
+    fn default_model_follows_both_shipped_main_agents_only() {
+        assert!(follows_default_model(
+            "assistant",
+            "General-purpose assistant"
+        ));
+        let shipped = main_assistant_manifest();
+        assert!(follows_default_model(
+            MAIN_ASSISTANT_NAME,
+            &shipped.description
+        ));
+        // Re-described or renamed by the owner: left alone.
+        assert!(!follows_default_model(MAIN_ASSISTANT_NAME, "My own agent"));
+        assert!(!follows_default_model("assistant", "My own agent"));
+        assert!(!follows_default_model("researcher", &shipped.description));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn emergency_stop_holds_back_the_whatsapp_gateway_until_release() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kernel = Arc::new(boot_test_kernel(&tmp, "freeco-kernel-estop-wa-test"));
+        kernel.set_self_handle();
+        kernel.engage_emergency_stop("test", "stop").await;
+
+        // A channel reload while engaged starts nothing and keeps the config.
+        let wa = freeco_types::config::WhatsAppConfig::default();
+        crate::whatsapp_gateway::apply_whatsapp_config(&kernel, Some(wa)).await;
+        assert!(
+            kernel.whatsapp_halted_config.lock().unwrap().is_some(),
+            "the config waits for the release"
+        );
+        assert!(kernel.whatsapp_gateway_pid.lock().unwrap().is_none());
+
+        // WhatsApp unconfigured while engaged: nothing to bring back.
+        crate::whatsapp_gateway::apply_whatsapp_config(&kernel, None).await;
+        assert!(kernel.whatsapp_halted_config.lock().unwrap().is_none());
+        kernel.shutdown();
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn emergency_stop_refuses_every_entry_point_and_survives_restart() {
         use freeco_types::scheduler::{CronAction, CronDelivery, CronJob, CronJobId, CronSchedule};
@@ -15976,6 +16058,7 @@ system_prompt = "You are a test agent."
             .await;
         assert!(report.engaged);
         assert!(report.persisted, "estop.json must be written");
+        assert!(!report.whatsapp_stopped, "no WhatsApp gateway was running");
         assert!(kernel.config.home_dir.join("estop.json").exists());
 
         // The agent is held Suspended.

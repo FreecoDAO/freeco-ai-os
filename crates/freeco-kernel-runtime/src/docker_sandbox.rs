@@ -149,6 +149,18 @@ pub async fn is_docker_available(runtime: &str) -> bool {
     }
 }
 
+/// The runtime [`container_runtime`] found, cached for the process.
+static RUNTIME: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+
+/// The container runtime, only if it was already probed in this process.
+///
+/// `None` means no sandbox was created or used yet (or there is no runtime),
+/// so there is nothing of ours to stop. Never probes: the emergency stop must
+/// not wait on a wedged Docker.
+pub fn cached_container_runtime() -> Option<&'static str> {
+    RUNTIME.get().copied().flatten()
+}
+
 /// Which container runtime to shell out to: `docker` or `podman`.
 ///
 /// Docker was assumed everywhere, so the sandbox did not exist at all for
@@ -164,8 +176,6 @@ pub async fn is_docker_available(runtime: &str) -> bool {
 /// add two process spawns to all of them. The timeout above applies to each
 /// probe, so a wedged Docker costs five seconds once rather than forever.
 pub async fn container_runtime() -> Option<&'static str> {
-    use std::sync::OnceLock;
-    static RUNTIME: OnceLock<Option<&'static str>> = OnceLock::new();
     if let Some(cached) = RUNTIME.get() {
         return *cached;
     }
@@ -530,6 +540,102 @@ pub async fn exec_in_sandbox(
         stderr,
         exit_code,
     })
+}
+
+/// The `ps` filter that selects FreEco's agent sandboxes and nothing else:
+/// every sandbox is created with [`SANDBOX_FINGERPRINT_LABEL`]; the daemon's
+/// own container and any unrelated container never carry it.
+fn sandbox_label_filter() -> String {
+    format!("label={SANDBOX_FINGERPRINT_LABEL}")
+}
+
+/// The ids `ps -q` printed, one per line.
+fn parse_container_ids(stdout: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| {
+            !l.is_empty()
+                && l.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether an `exec` got as far as running its command in the container.
+///
+/// `kill -9 -1` may also signal the shell running it, so any exit is fine
+/// except the runtime's own "could not exec" codes (125: the runtime failed,
+/// e.g. the container is not running; 126/127: the command could not run).
+fn exec_reached_container(code: Option<i32>) -> bool {
+    !matches!(code, Some(125..=127))
+}
+
+/// Emergency stop: kill every process running inside FreEco's agent
+/// sandboxes, in the runtime the sandboxes were started with.
+///
+/// Only containers labelled `freeco.sandbox.fingerprint` are touched. In
+/// each one `kill -9 -1` ends every process but the container's `sleep
+/// infinity`, so the container (and what was installed in it) stays for the
+/// next run; a container where that fails is killed outright instead.
+/// Every step is bounded and the sandboxes are cleared at the same time,
+/// so a wedged runtime cannot hold the stop up: about 15 s at most however
+/// many there are.
+///
+/// Returns how many sandboxes were cleared.
+pub async fn kill_sandbox_processes() -> usize {
+    let Some(runtime) = cached_container_runtime() else {
+        return 0;
+    };
+    const STEP: Duration = Duration::from_secs(5);
+    let listed = tokio::time::timeout(
+        STEP,
+        crate::quiet_command::quiet_async(runtime)
+            .args(["ps", "-q", "--filter", sandbox_label_filter().as_str()])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .output(),
+    )
+    .await;
+    let ids = match listed {
+        Ok(Ok(out)) if out.status.success() => parse_container_ids(&out.stdout),
+        _ => {
+            warn!("Emergency stop: could not list the agent sandboxes ({runtime} ps)");
+            return 0;
+        }
+    };
+    // All at once: one after another, N wedged sandboxes would hold the
+    // stop up for N times the per-sandbox bound.
+    let kills = ids.iter().map(|id| clear_one_sandbox(runtime, id, STEP));
+    futures::future::join_all(kills).await.len()
+}
+
+/// Kill every process in one sandbox (`kill -9 -1`), or the container itself
+/// when that does not reach it. Each step is bounded by `step`.
+async fn clear_one_sandbox(runtime: &str, id: &str, step: Duration) {
+    let killed_inside = tokio::time::timeout(
+        step,
+        crate::quiet_command::quiet_async(runtime)
+            .args(["exec", id, "sh", "-c", "kill -9 -1"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status(),
+    )
+    .await;
+    let ok = matches!(killed_inside, Ok(Ok(status)) if exec_reached_container(status.code()));
+    if !ok {
+        let _ = tokio::time::timeout(
+            step,
+            crate::quiet_command::quiet_async(runtime)
+                .args(["kill", id])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status(),
+        )
+        .await;
+    }
+    warn!(container = %id, "Emergency stop: sandbox processes killed");
 }
 
 /// Stop and remove a sandbox container.
@@ -1084,6 +1190,27 @@ pub(crate) fn with_service_ports(runtime_bin: &str, network: &str, ports: &[u16]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sandbox_filter_selects_only_labelled_sandboxes() {
+        assert_eq!(sandbox_label_filter(), "label=freeco.sandbox.fingerprint");
+    }
+
+    #[test]
+    fn container_ids_are_parsed_and_junk_dropped() {
+        let ids = parse_container_ids(b"abc123\n\n  def456  \nbad id;rm\n");
+        assert_eq!(ids, vec!["abc123".to_string(), "def456".to_string()]);
+    }
+
+    #[test]
+    fn exec_failure_codes_fall_back_to_killing_the_container() {
+        assert!(exec_reached_container(Some(0)));
+        assert!(exec_reached_container(Some(137)));
+        assert!(exec_reached_container(None));
+        assert!(!exec_reached_container(Some(125)));
+        assert!(!exec_reached_container(Some(126)));
+        assert!(!exec_reached_container(Some(127)));
+    }
 
     #[test]
     fn test_sanitize_container_name_valid() {

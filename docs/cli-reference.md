@@ -171,8 +171,8 @@ freeco-ai status [--json]
 
 **Behavior:**
 
-- If a daemon is running: queries `GET /api/status` and displays agent count, provider, model, uptime, API URL, data directory, and lists active agents.
-- If no daemon is running: boots an in-process kernel and shows persisted state. Displays a warning that the daemon is not running.
+- If a daemon is running: queries `GET /api/status` and displays agent count, provider, model, uptime, API URL, data directory, and lists active agents. It also shows whether the emergency stop is engaged (from `GET /api/system/freeze`; `emergency_stop` in `--json`).
+- If no daemon is running: boots an in-process kernel and shows persisted state, including the emergency stop. Displays a warning that the daemon is not running.
 
 **Example:**
 
@@ -181,6 +181,33 @@ freeco-ai status
 
 freeco-ai status --json | jq '.agent_count'
 ```
+
+---
+
+### freeco-ai estop
+
+Emergency stop: halt every agent, model call, tool, sandbox process, schedule and background job at once.
+
+```
+freeco-ai estop [--reason <TEXT>]
+```
+
+**Behavior:**
+
+- If the daemon answers: sends `POST /api/system/freeze` and prints what was stopped.
+- If it does not answer, or refuses: writes `estop.json` in the FreEco home, so the next start comes back stopped, then force-kills the daemon process recorded in `daemon.json`. It does this only if that process is still a FreEco process.
+
+---
+
+### freeco-ai resume
+
+Release the emergency stop so agents can run again.
+
+```
+freeco-ai resume [--yes]
+```
+
+Asks you to type `RESUME` unless `--yes` is given. With a daemon it sends `DELETE /api/system/freeze` with `{"confirm":"RESUME"}`. With no daemon running it removes `estop.json`, so the next start runs normally.
 
 ---
 
