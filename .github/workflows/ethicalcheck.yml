@@ -84,6 +84,11 @@ jobs:
       # failed, or the exitStatus job found an alert at errorLevel or above),
       # 2 warning (an alert at warnLevel, or a job warning). Errors fail this
       # step; warnings are reported and the findings go to code scanning.
+      # Sources: https://www.zaproxy.org/docs/automate/automation-framework/
+      # (0/1/2 exit codes) and
+      # https://www.zaproxy.org/docs/desktop/addons/automation-framework/job-exitstatus/
+      # (exitStatus: errorExitValue default 1, warnExitValue default 2; the
+      # plan sets errorLevel High and warnLevel Medium).
       - name: Run ZAP automation plan
         run: |
           mkdir -p zap-out

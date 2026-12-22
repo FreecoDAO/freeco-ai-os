@@ -11,6 +11,10 @@
     "url": "https://github.com/FreecoDAO/freeco-ai-os",
     "directory": "sdk/javascript"
   },
+  "homepage": "https://github.com/FreecoDAO/freeco-ai-os#readme",
+  "bugs": {
+    "url": "https://github.com/FreecoDAO/freeco-ai-os/issues"
+  },
   "engines": {
     "node": ">=18.0.0"
   },

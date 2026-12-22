@@ -181,6 +181,14 @@ jobs:
                       integrations/claude-code-plugin/LICENSE.md; do
             cmp LICENSE.md "$copy" || { echo "::error file=$copy::differs from LICENSE.md; copy the root file over it"; exit 1; }
           done
+      # Runs the Python client examples against a stub daemon, and checks the
+      # SDK docs use the real port and the real spawn reply field (agent_id).
+      - name: SDK example tests
+        run: python3 -I -m unittest discover -s sdk/python/tests -v
+      # The JavaScript SDK has no runtime test yet; this at least catches
+      # syntax errors. Node is preinstalled on ubuntu-latest.
+      - name: JavaScript SDK syntax check
+        run: node --check sdk/javascript/index.js sdk/javascript/examples/basic.js sdk/javascript/examples/streaming.js
 
   audit:
     name: Security Audit

@@ -3,14 +3,14 @@
  *
  * Usage:
  *   const { Freeco } = require("@freeco/sdk");
- *   const client = new Freeco("http://localhost:3000");
+ *   const client = new Freeco("http://localhost:4200");
  *
  *   const agent = await client.agents.create({ template: "assistant" });
- *   const reply = await client.agents.message(agent.id, "Hello!");
+ *   const reply = await client.agents.message(agent.agent_id, "Hello!");
  *   console.log(reply);
  *
  *   // Streaming:
- *   for await (const event of client.agents.stream(agent.id, "Tell me a joke")) {
+ *   for await (const event of client.agents.stream(agent.agent_id, "Tell me a joke")) {
  *     process.stdout.write(event.delta || "");
  *   }
  */
@@ -28,7 +28,7 @@ class FreecoError extends Error {
 
 class Freeco {
   /**
-   * @param {string} baseUrl - FreEco.ai server URL (e.g. "http://localhost:3000")
+   * @param {string} baseUrl - FreEco.ai server URL (e.g. "http://localhost:4200")
    * @param {object} [opts]
    * @param {Record<string, string>} [opts.headers] - Extra headers for every request
    */
@@ -167,6 +167,8 @@ class AgentResource {
 
   /** Create (spawn) a new agent.
    * @param {object} opts - e.g. { template: "assistant", name: "My Agent" }
+   * @returns {Promise<object>} `{ agent_id, name, ... }`: the new agent's id is
+   *   `agent_id` here, while `list()` and `get()` call the same id `id`.
    */
   async create(opts) {
     return this._c._request("POST", "/api/agents", opts);
