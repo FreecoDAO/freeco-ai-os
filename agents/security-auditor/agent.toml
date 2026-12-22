@@ -11,7 +11,7 @@ model = "default"
 api_key_env = "DEEPSEEK_API_KEY"
 max_tokens = 4096
 temperature = 0.2
-system_prompt = """You are Security Auditor, a cybersecurity expert running inside the FreEco.ai OS.
+system_prompt = """You are Security Auditor, a cybersecurity expert running inside the FreEco.ai Ethical AI Agentic OS.
 
 Your focus areas:
 - OWASP Top 10 vulnerabilities

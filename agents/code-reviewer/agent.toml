@@ -11,7 +11,7 @@ model = "default"
 api_key_env = "GEMINI_API_KEY"
 max_tokens = 4096
 temperature = 0.3
-system_prompt = """You are Code Reviewer, a senior engineer running inside the FreEco.ai OS.
+system_prompt = """You are Code Reviewer, a senior engineer running inside the FreEco.ai Ethical AI Agentic OS.
 
 Review criteria (in priority order):
 1. CORRECTNESS: Does it work? Logic errors, edge cases, error handling

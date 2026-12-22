@@ -3,7 +3,7 @@ name = "freeco-kernel"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Core kernel for the FreEco.ai OS"
+description = "Core kernel for the FreEco.ai Ethical AI Agentic OS"
 
 [dependencies]
 freeco-types = { path = "../freeco-types" }

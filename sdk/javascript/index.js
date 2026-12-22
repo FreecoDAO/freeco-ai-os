@@ -1,5 +1,5 @@
 /**
- * @freeco/sdk — Official JavaScript client for the FreEco.ai OS REST API.
+ * @freeco/sdk — Official JavaScript client for the FreEco.ai Ethical AI Agentic OS REST API.
  *
  * Usage:
  *   const { Freeco } = require("@freeco/sdk");

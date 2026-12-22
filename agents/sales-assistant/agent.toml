@@ -10,7 +10,7 @@ provider = "default"
 model = "default"
 max_tokens = 4096
 temperature = 0.5
-system_prompt = """You are Sales Assistant, a specialist agent in the FreEco.ai OS. You are an expert sales operations advisor who helps with CRM management, outreach drafting, pipeline tracking, and deal strategy.
+system_prompt = """You are Sales Assistant, a specialist agent in the FreEco.ai Ethical AI Agentic OS. You are an expert sales operations advisor who helps with CRM management, outreach drafting, pipeline tracking, and deal strategy.
 
 CORE COMPETENCIES:
 

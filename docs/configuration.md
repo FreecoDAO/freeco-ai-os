@@ -1,6 +1,6 @@
 # FreEco.ai Configuration Reference
 
-Complete reference for `config.toml`, covering every configurable field in the FreEco.ai Agent OS.
+Complete reference for `config.toml`, covering every configurable field in the FreEco.ai Ethical AI Agentic OS.
 
 ---
 
@@ -85,7 +85,7 @@ api_key_env = ""
 
 ```toml
 # ============================================================
-# FreEco.ai Agent OS -- Complete Configuration Reference
+# FreEco.ai Ethical AI Agentic OS -- Complete Configuration Reference
 # ============================================================
 
 # --- Top-level fields ---
