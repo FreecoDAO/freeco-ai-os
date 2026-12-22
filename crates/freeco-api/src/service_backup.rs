@@ -50,7 +50,9 @@ pub const MAX_TOTAL_BYTES: u64 = 12 * 1024 * 1024 * 1024;
 async fn run(args: &[&str]) -> Result<std::process::Output, String> {
     let out = tokio::time::timeout(
         STEP_TIMEOUT,
-        tokio::process::Command::new("podman")
+        // No console window: the desktop app runs this on a schedule, and a
+        // plain spawn flashed a black window per container every few seconds.
+        freeco_kernel_runtime::quiet_command::quiet_async("podman")
             .kill_on_drop(true)
             .args(args)
             .output(),

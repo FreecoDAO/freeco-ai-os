@@ -395,9 +395,15 @@ pub async fn sw_js() -> impl IntoResponse {
 pub async fn webchat_page() -> impl IntoResponse {
     let nonce = uuid::Uuid::new_v4().to_string();
     let html = WEBCHAT_HTML.replace(NONCE_PLACEHOLDER, &nonce);
+    // 'unsafe-eval' is required by the standard Alpine.js build the dashboard
+    // ships: it compiles every x-data / @click expression with
+    // `new AsyncFunction`. Without it each handler throws EvalError, so no
+    // button works - including Skip and Set password on the sign-in prompt,
+    // which then cannot be dismissed. Moving to the Alpine CSP build would
+    // let this go; until then, removing it breaks the whole dashboard.
     let csp = format!(
         "default-src 'self'; \
-         script-src 'self' 'nonce-{nonce}'; \
+         script-src 'self' 'nonce-{nonce}' 'unsafe-eval'; \
          style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; \
          img-src 'self' data: blob:; \
          connect-src 'self' ws://localhost:* ws://127.0.0.1:* wss://localhost:* wss://127.0.0.1:* https://cdn.jsdelivr.net https://api.github.com; \
@@ -596,6 +602,23 @@ mod tests {
         let res = starnet_file(axum::extract::Path("robot-sit_south.png".to_string())).await;
         assert_eq!(res.status(), axum::http::StatusCode::OK);
         assert_eq!(res.headers()[header::CONTENT_TYPE], "image/png");
+    }
+
+    /// The standard Alpine build compiles handlers with `new AsyncFunction`.
+    /// Dropping 'unsafe-eval' made every dashboard button dead in v1.0.1,
+    /// including the sign-in prompt's Skip and Set password.
+    #[tokio::test]
+    async fn the_page_policy_lets_alpine_run_its_handlers() {
+        let res = webchat_page().await.into_response();
+        let csp = res.headers()["content-security-policy"].to_str().unwrap();
+        let script_src = csp
+            .split(';')
+            .map(str::trim)
+            .find(|d| d.starts_with("script-src"))
+            .expect("script-src directive");
+        assert!(script_src.contains("'unsafe-eval'"), "{script_src}");
+        assert!(script_src.contains("'nonce-"), "{script_src}");
+        assert!(!script_src.contains("'unsafe-inline'"), "{script_src}");
     }
 
     #[test]
