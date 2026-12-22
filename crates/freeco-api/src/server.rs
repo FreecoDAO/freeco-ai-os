@@ -54,8 +54,6 @@ pub async fn build_router(
         budget_config: Arc::new(tokio::sync::RwLock::new(kernel.config.budget.clone())),
         local_ai: std::sync::Arc::new(tokio::sync::RwLock::new(Default::default())),
         services: std::sync::Arc::new(tokio::sync::RwLock::new(Default::default())),
-        frozen: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        frozen_agents: std::sync::Arc::new(std::sync::Mutex::new(Default::default())),
         security: Arc::new(crate::security::SecurityService::default()),
     });
     start_runtime_watchdog(kernel.clone());
@@ -911,10 +909,12 @@ pub async fn build_router(
             "/api/approvals/{id}/reject",
             axum::routing::post(routes::reject_request),
         )
-        // Remembered "Always allow" answers, revocable from Settings.
+        // "Allow for this conversation" allowances: listed, revoked one by
+        // one, per agent or conversation, or all at once from Settings.
         .route(
             "/api/permissions/grants",
-            axum::routing::get(routes::list_permission_grants),
+            axum::routing::get(routes::list_permission_grants)
+                .delete(routes::revoke_permission_grants),
         )
         .route(
             "/api/permissions/grants/{id}",

@@ -311,6 +311,14 @@ impl App {
             AppEvent::AgentKillError(err) => {
                 self.agents.status_msg = format!("Kill failed: {err}");
             }
+            AppEvent::AgentPaused { id } => {
+                self.agents.status_msg = format!("Agent {id} paused. Nothing was deleted.");
+                self.agents.sub = agents::AgentSubScreen::AgentList;
+                self.refresh_agents();
+            }
+            AppEvent::AgentPauseError(err) => {
+                self.agents.status_msg = format!("Pause failed: {err}");
+            }
             AppEvent::AgentSkillsLoaded {
                 assigned,
                 available,
@@ -1328,6 +1336,11 @@ impl App {
             agents::AgentAction::KillAgent(id) => {
                 if let Some(backend) = self.backend.to_ref() {
                     event::spawn_kill_agent(backend, id, self.event_tx.clone());
+                }
+            }
+            agents::AgentAction::PauseAgent(id) => {
+                if let Some(backend) = self.backend.to_ref() {
+                    event::spawn_pause_agent(backend, id, self.event_tx.clone());
                 }
             }
             agents::AgentAction::UpdateSkills { id, skills } => {

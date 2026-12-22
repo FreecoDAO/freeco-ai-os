@@ -402,9 +402,22 @@ freeco-ai agent chat a1b2c3d4-e5f6-7890-abcd-ef1234567890
 
 ---
 
+### freeco-ai agent pause / resume
+
+Pause an agent: its current run stops and it sleeps, using no tokens, until it
+is resumed or sent a message. Nothing is deleted.
+
+```
+freeco-ai agent pause <AGENT_ID>
+freeco-ai agent resume <AGENT_ID>
+```
+
+---
+
 ### freeco-ai agent kill
 
-Terminate a running agent.
+Delete an agent and its conversations. Prefer `agent pause`. The main
+assistant is protected and cannot be killed.
 
 ```
 freeco-ai agent kill <AGENT_ID>

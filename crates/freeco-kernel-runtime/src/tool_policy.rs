@@ -479,19 +479,40 @@ pub fn check_subtask_subset(parent_tools: &[String], child_tools: &[String]) -> 
 /// on every install without anyone editing a manifest. The owner can still
 /// take any of these away with the agent's tool blocklist.
 ///
-/// Deliberately absent: `agent_kill` (a stopped agent cannot be revived),
-/// `shell_exec` and `sandbox_exec` (the container tools above need neither).
+/// The CEO is the concierge that runs the other agents, so it can create,
+/// put to sleep, wake and remove them (`agent_kill`), split work
+/// (`agent_delegate`), run the task board and set up run schedules. The
+/// kernel refuses to kill a protected agent (the main assistant) or the
+/// caller itself, so `agent_kill` cannot remove the entry point.
+///
+/// Deliberately absent: `shell_exec` and `sandbox_exec` (the container tools
+/// below need neither) and `cron_create` (its delivery can write host files
+/// and message any recipient without the `channel_send` approval;
+/// `schedule_create` covers run schedules without that).
 pub const CEO_MANAGEMENT_TOOLS: &[&str] = &[
     // Agents
     "agent_list",
     "agent_describe",
     "agent_find",
     "agent_send",
+    "agent_delegate",
     "agent_spawn",
     "agent_activate",
     "agent_sleep",
+    "agent_kill",
     "agent_set_model",
     "agent_skills_set",
+    // The task board, to hand out work and check it was done
+    "task_post",
+    "task_list",
+    "task_claim",
+    "task_complete",
+    // Run schedules
+    "schedule_create",
+    "schedule_list",
+    "schedule_delete",
+    "cron_list",
+    "cron_cancel",
     // Models and providers
     "provider_list",
     "provider_key_set",
@@ -553,9 +574,25 @@ mod tests {
                 "{name} is granted to the CEO but is not a built-in tool"
             );
         }
-        // Nothing irreversible or unconfined comes with the role.
-        for absent in ["agent_kill", "shell_exec", "sandbox_exec", "file_delete"] {
+        // Nothing unconfined comes with the role, and no schedule that can
+        // deliver outside the approval gate.
+        for absent in ["shell_exec", "sandbox_exec", "file_delete", "cron_create"] {
             assert!(!CEO_MANAGEMENT_TOOLS.contains(&absent), "{absent}");
+        }
+        // The concierge manages the agents it runs: create, sleep, wake,
+        // remove, and the task board to check their work.
+        for present in [
+            "agent_spawn",
+            "agent_sleep",
+            "agent_activate",
+            "agent_kill",
+            "agent_delegate",
+            "task_post",
+            "task_list",
+            "task_complete",
+            "schedule_create",
+        ] {
+            assert!(CEO_MANAGEMENT_TOOLS.contains(&present), "{present}");
         }
     }
 

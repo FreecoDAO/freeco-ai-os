@@ -145,13 +145,24 @@ pub struct ApprovalRequest {
     pub requested_at: DateTime<Utc>,
     /// Auto-deny timeout in seconds.
     pub timeout_secs: u64,
-    /// What "Always allow" stores for this call. For a shell call it is the
-    /// command prefix (`git log`); for any other tool it is empty, meaning
-    /// the whole tool for this agent. `None` means the call is on the deny
-    /// list and can never be remembered.
+    /// What "Allow for this conversation" stores for this call. For a shell
+    /// call it is the command prefix (`git log`); for any other tool it is
+    /// empty, meaning the whole tool for this agent in this conversation.
+    /// `None` means the call is on the deny list and can never be remembered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remember_prefix: Option<String>,
+    /// The conversation (session) this request was made in. An allowance
+    /// given on it covers this conversation only. `None` (an external request,
+    /// or a caller with no session) means it can only be allowed once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
+
+/// How long an "Allow for this conversation" answer lasts at most, in hours.
+/// It ends sooner when the conversation ends, the agent is stopped, the
+/// owner revokes it, or FreEco restarts (allowances are never written to
+/// disk).
+pub const SESSION_GRANT_TTL_HOURS: i64 = 12;
 
 /// Placeholder text that means an agent filled the field to satisfy the
 /// validator rather than to inform anyone.
@@ -195,8 +206,7 @@ impl ApprovalRequest {
              If you allow it: {consequences}\n\
              Reversible: {reversible}\n\
              Risk: {risk:?}\n\n\
-             You can allow this once, allow it always, or deny it. An \"always\" \
-             can be withdrawn later from Settings > Approvals.",
+             {choices}",
             agent = self.agent_id,
             action = self.action_summary,
             aim = if self.aim.trim().is_empty() {
@@ -211,7 +221,27 @@ impl ApprovalRequest {
             },
             reversible = reversible,
             risk = self.risk_level,
+            choices = self.choices_text(),
         )
+    }
+
+    /// Whether "Allow for this conversation" may be offered for this request.
+    pub fn rememberable(&self) -> bool {
+        self.remember_prefix.is_some() && self.session_id.is_some()
+    }
+
+    /// The answers the owner can give, in words.
+    fn choices_text(&self) -> String {
+        if self.rememberable() {
+            format!(
+                "You can allow this once, allow it for this conversation, or deny it. \
+                 \"For this conversation\" covers this conversation only: it ends when \
+                 the conversation ends, after {SESSION_GRANT_TTL_HOURS} hours, or when \
+                 FreEco restarts, and you can revoke it at any time in Settings > Approvals."
+            )
+        } else {
+            "You can allow this once or deny it. This action is asked about every time.".to_string()
+        }
     }
 
     /// Whether this request is fit to show a human.
@@ -466,6 +496,7 @@ mod tests {
             requested_at: Utc::now(),
             timeout_secs: DEFAULT_TIMEOUT_SECS,
             remember_prefix: None,
+            session_id: None,
         }
     }
 
@@ -898,7 +929,8 @@ mod plain_language_tests {
             risk_level: RiskLevel::High,
             requested_at: Utc::now(),
             timeout_secs: 3600,
-            remember_prefix: None,
+            remember_prefix: Some("git push".into()),
+            session_id: Some("session-1".into()),
         }
     }
 
@@ -927,9 +959,43 @@ mod plain_language_tests {
         );
         assert!(text.contains("cannot be undone"));
         assert!(
-            text.contains("withdrawn later"),
-            "must say an always can be revoked"
+            text.contains("for this conversation"),
+            "must offer the conversation-only allowance"
         );
+        assert!(
+            text.contains("revoke it at any time"),
+            "must say an allowance can be revoked"
+        );
+        assert!(!text.contains("always"), "nothing is allowed globally");
+    }
+
+    /// A request that cannot be remembered, or has no conversation, offers
+    /// "once" only.
+    #[test]
+    fn a_request_without_a_conversation_offers_once_only() {
+        let mut r = req(
+            "publish the reviewed fix so CI can build it",
+            "the commit becomes public history on the main branch",
+            Some(false),
+        );
+        r.session_id = None;
+        assert!(!r.rememberable());
+        let text = r.plain_language();
+        assert!(text.contains("allow this once or deny it"));
+        assert!(!text.contains("for this conversation"));
+
+        r.session_id = Some("s".into());
+        r.remember_prefix = None;
+        assert!(!r.rememberable());
+    }
+
+    /// Old serialized requests without a session still load.
+    #[test]
+    fn a_request_without_session_id_deserializes() {
+        let mut v = serde_json::to_value(req("a", "b", None)).unwrap();
+        v.as_object_mut().unwrap().remove("session_id");
+        let back: ApprovalRequest = serde_json::from_value(v).unwrap();
+        assert_eq!(back.session_id, None);
     }
 
     /// Unstated reversibility must read as dangerous, never as safe. Silence

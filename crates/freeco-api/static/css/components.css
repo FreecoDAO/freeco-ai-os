@@ -3476,143 +3476,6 @@ mark.search-highlight {
 .trade-buy { background: rgba(34, 197, 94, 0.15); color: var(--success); }
 .trade-sell { background: rgba(239, 68, 68, 0.15); color: var(--error); }
 
-/* ============================================================
-   Freeco Assistant — global concierge widget (every page)
-   ============================================================ */
-.freeco-dock { position: fixed; right: 20px; bottom: 20px; z-index: 9500; }
-.freeco-fab {
-  width: 56px; height: 56px; border-radius: 50%; border: none; cursor: pointer;
-  background: var(--accent); color: var(--text-on-accent, #fff);
-  display: flex; align-items: center; justify-content: center;
-  box-shadow: var(--shadow-lg); transition: transform .18s var(--ease-spring, ease), background .18s;
-}
-.freeco-fab:hover { transform: translateY(-2px) scale(1.04); background: var(--accent-light); }
-.freeco-fab:active { transform: scale(.96); }
-.freeco-fab-open { background: var(--accent-dim); }
-
-.freeco-panel {
-  position: absolute; right: 0; bottom: 72px; width: 380px; max-width: calc(100vw - 32px);
-  height: 560px; max-height: calc(100vh - 120px);
-  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-xl);
-  box-shadow: var(--shadow-xl); display: flex; flex-direction: column; overflow: hidden;
-}
-.freeco-panel-header {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 12px 14px; border-bottom: 1px solid var(--border-subtle);
-  background: linear-gradient(135deg, var(--accent), var(--accent-light)); color: var(--text-on-accent, #fff);
-}
-.freeco-brand { display: flex; align-items: center; gap: 10px; }
-.freeco-avatar {
-  width: 32px; height: 32px; border-radius: 50%; background: rgba(255,255,255,.2);
-  display: flex; align-items: center; justify-content: center; font-size: 16px;
-}
-.freeco-title { font-weight: 700; font-size: .95rem; line-height: 1.1; }
-.freeco-sub { font-size: .7rem; opacity: .85; }
-.freeco-x { background: none; border: none; color: inherit; font-size: 22px; line-height: 1; cursor: pointer; opacity: .85; padding: 0 4px; }
-.freeco-x:hover { opacity: 1; }
-
-.freeco-thread { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
-.freeco-msg { display: flex; }
-.freeco-msg-user { justify-content: flex-end; }
-.freeco-bubble {
-  max-width: 84%; padding: 8px 12px; border-radius: var(--radius-lg); font-size: .85rem; line-height: 1.45;
-  background: var(--surface2); color: var(--text); word-wrap: break-word;
-}
-.freeco-msg-user .freeco-bubble { background: var(--accent); color: var(--text-on-accent, #fff); }
-.freeco-msg-system .freeco-bubble { background: var(--error-subtle); color: var(--text-secondary); font-size: .8rem; }
-.freeco-bubble p { margin: 0 0 6px; } .freeco-bubble p:last-child { margin-bottom: 0; }
-.freeco-bubble a { color: var(--accent-light); text-decoration: underline; }
-.freeco-msg-user .freeco-bubble a { color: #fff; }
-.freeco-typing { letter-spacing: 2px; opacity: .6; }
-.freeco-hint { font-size: .8rem; color: var(--text-dim); padding: 6px 2px; }
-.freeco-hint a { color: var(--accent-light); }
-
-.freeco-topics { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 10px; }
-.freeco-chip {
-  display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; cursor: pointer;
-  background: var(--surface2); border: 1px solid var(--border-subtle); border-radius: 20px;
-  font-size: .74rem; color: var(--text-secondary); transition: background .15s, border-color .15s;
-}
-.freeco-chip:hover { background: var(--accent-subtle); border-color: var(--accent-light); color: var(--accent); }
-.freeco-chip svg { flex-shrink: 0; opacity: .8; }
-
-.freeco-input-row { display: flex; align-items: flex-end; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--border-subtle); }
-
-/* Which model is answering. Sits under the input rather than in it: it is
-   consulted occasionally and should not compete with typing. */
-.freeco-model-row { display: flex; align-items: center; gap: 8px; padding: 0 12px 8px; }
-.freeco-model-select {
-  flex: 1 1 auto; min-width: 0; max-width: 100%;
-  font-size: 11px; padding: 3px 6px;
-  color: var(--text-dim); background: var(--bg-subtle);
-  border: 1px solid var(--border-subtle); border-radius: 6px;
-}
-.freeco-model-select:hover { color: var(--text); border-color: var(--border); }
-.freeco-model-note { font-size: 11px; color: var(--text-dim); white-space: nowrap; }
-.freeco-input {
-  flex: 1; resize: none; max-height: 100px; padding: 8px 10px; font-size: .85rem; font-family: inherit;
-  border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-primary); color: var(--text);
-}
-.freeco-input:focus { outline: none; border-color: var(--accent-light); }
-.freeco-mic, .freeco-send {
-  width: 36px; height: 36px; flex-shrink: 0; border-radius: 50%; border: 1px solid var(--border);
-  background: var(--surface2); color: var(--text-secondary); cursor: pointer;
-  display: flex; align-items: center; justify-content: center; transition: background .15s, color .15s;
-}
-.freeco-mic:hover { background: var(--accent-subtle); color: var(--accent); }
-.freeco-mic-on { background: var(--error); color: #fff; border-color: var(--error); }
-.freeco-rec-dot { width: 10px; height: 10px; border-radius: 50%; background: #fff; animation: freecoPulse 1s infinite; }
-@keyframes freecoPulse { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
-.freeco-send { background: var(--accent); color: var(--text-on-accent, #fff); border-color: var(--accent); }
-.freeco-send:hover:not(:disabled) { background: var(--accent-light); }
-.freeco-send:disabled { opacity: .45; cursor: not-allowed; }
-
-@media (max-width: 480px) {
-  .freeco-panel { width: calc(100vw - 24px); height: calc(100vh - 100px); }
-}
-
-/* ── Freeco mascot: logo-as-assistant (FAB, panel avatar, sidebar) ── */
-/* Light bubble so the green-on-white logo reads clearly, with a gentle
-   "alive" bob and a hover wiggle to give the mascot personality. */
-.freeco-fab {
-  background: var(--bg-primary) !important;
-  border: 1px solid var(--border) !important;
-  overflow: visible;
-}
-/* Still. It used to bob and rotate every 3.4 s and wiggle continuously under
-   the mouse -- in the corner of every page, which read as the widget
-   trembling. The button's own hover lift is enough to say it is clickable. */
-.freeco-fab-logo {
-  width: 34px; height: 34px; object-fit: contain;
-}
-.freeco-fab-open { background: var(--accent) !important; color: var(--text-on-accent) !important; border-color: var(--accent) !important; }
-@keyframes freecoBob {
-  0%, 100% { transform: translateY(0) rotate(0deg); }
-  50%      { transform: translateY(-2px) rotate(-3deg); }
-}
-@keyframes freecoWiggle {
-  0%, 100% { transform: rotate(-7deg) scale(1.04); }
-  50%      { transform: rotate(7deg) scale(1.04); }
-}
-/* Widget mode (/?widget=1, the desktop "FreEco Assistant" shortcut): only the
-   assistant, filling the window. Everything else is hidden rather than
-   removed, so the page's scripts run unchanged. */
-html.widget-mode body { overflow: hidden; }
-html.widget-mode body * { visibility: hidden; }
-html.widget-mode .freeco-dock,
-html.widget-mode .freeco-dock * { visibility: visible; }
-html.widget-mode .freeco-dock { inset: 0; right: 0; bottom: 0; }
-html.widget-mode .freeco-panel {
-  position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important;
-  max-width: none !important; max-height: none !important; border-radius: 0 !important;
-  left: 0 !important; top: 0 !important; transform: none !important;
-}
-html.widget-mode .freeco-fab,
-html.widget-mode .freeco-x { display: none !important; }
-
-.freeco-avatar-img { width: 22px; height: 22px; object-fit: contain; display: block; }
-.freeco-avatar { background: rgba(255,255,255,.9) !important; }
-
 /* Sidebar: logo summons Freeco; tagline names it. */
 .sidebar-logo-mascot { transition: transform .2s var(--ease-spring, ease); }
 .sidebar-logo-mascot:hover { transform: rotate(-8deg) scale(1.08); }
@@ -3631,98 +3494,6 @@ html.widget-mode .freeco-x { display: none !important; }
 .sidebar-collapse-btn:hover { background: var(--accent-subtle); color: var(--accent); }
 .sidebar.collapsed .sidebar-collapse-btn { margin: 0 auto; }
 .sidebar.collapsed .theme-switcher { display: none; }
-/* Bigger, cleaner mascot now that the logo is transparent */
-.freeco-fab-logo { width: 40px !important; height: 40px !important; }
-
-/* ── Freeco Assistant: window controls, speech bar, attach menu ── */
-.freeco-panel.freeco-fullscreen { border-radius: 14px; }
-.freeco-speech-bar {
-  display: flex; align-items: center; gap: 8px; padding: 6px 12px;
-  background: var(--accent-subtle); border-bottom: 1px solid var(--border-subtle);
-  font-size: 12px; color: var(--accent);
-}
-.freeco-speaking-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: freecoPulse 1s infinite; }
-.freeco-speech-btn {
-  margin-left: auto; background: none; border: 1px solid var(--border); border-radius: 6px;
-  color: var(--accent); cursor: pointer; font-size: 11px; padding: 2px 8px; line-height: 1;
-}
-.freeco-speech-btn + .freeco-speech-btn { margin-left: 4px; }
-.freeco-speech-btn:hover { background: var(--surface2); }
-
-.freeco-attach-menu {
-  position: absolute; bottom: 44px; left: 0; z-index: 10; min-width: 190px;
-  background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
-  box-shadow: var(--shadow-lg); padding: 6px; display: flex; flex-direction: column; gap: 2px;
-}
-.freeco-attach-menu button {
-  display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
-  background: none; border: none; border-radius: 6px; padding: 8px 10px; cursor: pointer;
-  font-size: 13px; color: var(--text);
-}
-.freeco-attach-menu button:hover { background: var(--surface2); }
-
-.freeco-att-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 12px 0; }
-.freeco-att-chip, .freeco-att {
-  display: inline-flex; align-items: center; gap: 4px; font-size: 11px;
-  background: var(--surface2); border: 1px solid var(--border-subtle); border-radius: 12px; padding: 2px 8px;
-}
-.freeco-att-chip button { background: none; border: none; color: var(--text-dim); cursor: pointer; font-size: 13px; line-height: 1; padding: 0 0 0 2px; }
-.freeco-att-row { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px; }
-
-.freeco-resize {
-  position: absolute; right: 2px; bottom: 2px; width: 16px; height: 16px; cursor: nwse-resize; z-index: 5;
-  background: linear-gradient(135deg, transparent 50%, var(--border-strong, var(--border)) 50%);
-  border-bottom-right-radius: 12px;
-}
-
-/* ── Freeco: voice picker, live steps, voice-transcript review ── */
-.freeco-voice-menu {
-  position: absolute; top: 54px; right: 10px; z-index: 20; width: 300px; max-height: 320px;
-  background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
-  box-shadow: var(--shadow-lg); overflow: hidden; display: flex; flex-direction: column;
-}
-.freeco-voice-head { padding: 8px 10px; font-size: 12px; font-weight: 600;
-  border-bottom: 1px solid var(--border-subtle); color: var(--text); }
-.freeco-voice-list { overflow-y: auto; }
-.freeco-voice-row { display: flex; align-items: center; gap: 6px; padding: 6px 10px; font-size: 12px; }
-.freeco-voice-row:hover { background: var(--surface2); }
-.freeco-voice-on { background: var(--accent-subtle); }
-.freeco-voice-name { flex: 1; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.freeco-voice-lang { color: var(--text-dim); font-size: 10px; }
-.freeco-voice-row button {
-  background: none; border: 1px solid var(--border); border-radius: 5px; cursor: pointer;
-  color: var(--accent); font-size: 10px; padding: 2px 7px; line-height: 1.4;
-}
-.freeco-voice-row button:hover { background: var(--surface2); }
-
-/* Live steps: deliberately small and dim so it informs without shouting. */
-.freeco-steps-bar {
-  display: flex; align-items: center; gap: 8px; padding: 5px 12px;
-  border-bottom: 1px solid var(--border-subtle); background: var(--surface2);
-}
-.freeco-steps-toggle {
-  flex: 1; text-align: left; background: none; border: none; cursor: pointer;
-  color: var(--text-dim); font-size: 11px; display: flex; gap: 6px; align-items: center;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.freeco-stop {
-  background: none; border: 1px solid var(--error); color: var(--error);
-  border-radius: 5px; font-size: 10px; padding: 2px 9px; cursor: pointer; font-weight: 600;
-}
-.freeco-stop:hover { background: var(--error-subtle); }
-.freeco-steps {
-  max-height: 110px; overflow-y: auto; padding: 5px 12px 7px;
-  background: var(--surface2); border-bottom: 1px solid var(--border-subtle);
-}
-.freeco-step { font-size: 10.5px; line-height: 1.55; color: var(--text-dim); font-family: ui-monospace, monospace; }
-.freeco-step-tool { color: var(--accent-light); }
-.freeco-step-phase { color: var(--text-secondary); }
-
-.freeco-review {
-  padding: 6px 12px; font-size: 11px; color: var(--warning, #c98b3f);
-  background: rgba(201,139,63,.08); border-bottom: 1px solid var(--border-subtle);
-}
-.freeco-input-review { border-color: var(--warning, #c98b3f) !important; }
 
 /* ── Emergency STOP: octagonal road sign, same footprint as the Freeco button ── */
 .freeco-estop {
@@ -3738,7 +3509,15 @@ html.widget-mode .freeco-x { display: none !important; }
 }
 .freeco-estop:hover { transform: scale(1.06); }
 .freeco-estop:disabled { opacity: .6; cursor: default; }
-.freeco-estop-on { background: var(--accent-light); }
+.freeco-estop-on { background: var(--accent-light); font-size: 9px; letter-spacing: 0; }
+/* Shown on every page while the emergency stop is engaged. */
+.freeco-estop-banner {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 9900;
+  display: flex; align-items: center; justify-content: center; gap: 12px;
+  padding: 8px 16px; background: #c1121f; color: #fff; font-size: 13px;
+  box-shadow: 0 4px 12px rgba(0,0,0,.3);
+}
+.freeco-estop-banner .btn { background: #fff; color: #c1121f; border: none; font-weight: 700; }
 
 /* ── Permission requests, answered inline in the chat ── */
 .freeco-approval {
@@ -3757,103 +3536,10 @@ html.widget-mode .freeco-x { display: none !important; }
 .freeco-approval-btns .fa-deny   { border-color: var(--error);   color: var(--error); }
 .freeco-approval-btns button:hover { filter: brightness(1.1); }
 
-/* Left-edge resize grip */
-.freeco-resize-left {
-  position: absolute; left: 0; top: 44px; bottom: 44px; width: 6px;
-  cursor: ew-resize; z-index: 5;
-}
-.freeco-resize-left:hover { background: var(--accent-subtle); }
-
-/* Natural-voice badge + tip in the voice picker */
-.freeco-voice-nat {
-  font-size: 9px; font-weight: 700; letter-spacing: .3px; text-transform: uppercase;
-  color: var(--success); background: var(--success-subtle);
-  border-radius: 8px; padding: 1px 5px; white-space: nowrap;
-}
-.freeco-voice-tip {
-  font-size: 11px; line-height: 1.5; color: var(--text-dim);
-  padding: 9px 10px; border-top: 1px solid var(--border-subtle); background: var(--surface2);
-}
-
-/* Cloud-voice warning badge: privacy-relevant, so it must read as a caution. */
-.freeco-voice-cloud {
-  font-size: 9px; font-weight: 700; letter-spacing: .3px; text-transform: uppercase;
-  color: var(--warning, #c98b3f); background: rgba(201,139,63,.12);
-  border-radius: 8px; padding: 1px 5px; white-space: nowrap;
-}
-
-/* Blocked (cloud) voices: visibly unavailable, not merely annotated. */
-.freeco-voice-blocked { opacity: .55; }
-.freeco-voice-blocked .freeco-voice-name { text-decoration: line-through; }
-.freeco-voice-blocked button { cursor: not-allowed; border-color: var(--border-subtle); color: var(--text-dim); }
-.freeco-unlock {
-  margin-top: 8px; width: 100%; padding: 5px 8px; cursor: pointer;
-  background: none; border: 1px dashed var(--error); color: var(--error);
-  border-radius: 6px; font-size: 10.5px; font-weight: 600;
-}
-.freeco-unlock:hover { background: var(--error-subtle); }
-
-/* ---- Conversation history + message actions -------------------------
-   A chat you cannot return to, copy from or correct loses the user's work,
-   however faithfully the messages are stored. */
-.freeco-history {
-  position: absolute; top: 44px; right: 8px; width: 300px; max-height: 60vh;
-  display: flex; flex-direction: column;
-  background: var(--surface); border: 1px solid var(--border);
-  border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,.28); z-index: 40;
-}
-.freeco-history-head, .freeco-history-foot {
-  display: flex; gap: 6px; align-items: center;
-  padding: 8px; border-bottom: 1px solid var(--border);
-}
-.freeco-history-foot { border-bottom: none; border-top: 1px solid var(--border); }
-/* min-height: 0 lets the list shrink inside the panel and scroll; without it
-   a flex child keeps its full height and the end of the list is cut off. */
-.freeco-history-list { overflow-y: auto; flex: 1; min-height: 0; }
-.freeco-history-item {
-  display: flex; align-items: center; gap: 4px;
-  padding: 2px 6px; border-bottom: 1px solid var(--border-subtle, transparent);
-}
-.freeco-history-open {
-  flex: 1; display: flex; flex-direction: column; align-items: flex-start;
-  gap: 2px; padding: 7px 6px; background: none; border: none;
-  color: var(--text); font: inherit; font-size: 12.5px;
-  text-align: left; cursor: pointer; border-radius: 6px;
-}
-.freeco-history-open:hover { background: var(--surface2); }
-.freeco-history-open small { font-size: 10.5px; }
-
-/* Actions stay hidden until hover so they never compete with the message
-   itself, but are always in the same place when wanted. */
-.freeco-msg-actions { display: flex; gap: 2px; opacity: 0; transition: opacity .12s; }
-.freeco-msg:hover .freeco-msg-actions,
-.freeco-msg-actions:focus-within { opacity: 1; }
-.freeco-msg-act {
-  background: none; border: none; cursor: pointer; padding: 2px 6px;
-  font-size: 11px; color: var(--text-dim); border-radius: 4px;
-}
-.freeco-msg-act:hover { background: var(--surface2); color: var(--text); }
-
-.freeco-models {
-  position: absolute; top: 44px; right: 8px; width: 260px; max-height: 50vh;
-  display: flex; flex-direction: column;
-  background: var(--surface); border: 1px solid var(--border);
-  border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,.28); z-index: 41;
-}
-
 /* Dragged widgets: no transition while following the cursor, or the widget
    lags behind the pointer and the drag feels broken. */
 .of-dragging { transition: none !important; cursor: grabbing !important; }
-.freeco-dock, .freeco-estop { cursor: grab; }
-
-/* Inline search in the assistant header. Sized to disappear into the header
-   rather than compete with the conversation. */
-.freeco-search {
-  flex: 1; min-width: 0; max-width: 160px; margin: 0 6px;
-  padding: 4px 8px; font-size: 12px; border-radius: 6px;
-  border: 1px solid var(--border); background: var(--surface2); color: var(--text);
-}
-.freeco-search::placeholder { color: var(--text-dim); }
+.freeco-estop { cursor: grab; }
 
 /* ── Conversation menu ─────────────────────────────────────────────────── */
 .conv-menu-item {

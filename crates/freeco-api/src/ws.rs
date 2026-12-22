@@ -901,7 +901,7 @@ async fn handle_text_message(
                 return;
             }
 
-            if state.frozen.load(Ordering::Relaxed) {
+            if state.kernel.estop.is_engaged() {
                 let _ = send_json(
                     sender,
                     &serde_json::json!({
@@ -1021,38 +1021,12 @@ async fn handle_text_message(
                     return;
                 }
             }
-            // `parallel` (the assistant popup): when the agent is busy and no
-            // conversation is named, a worker copy takes the message in a new
-            // conversation instead of it waiting, and the window is told with
-            // a `delegated` frame. With no idle worker it waits as before.
-            let mut target = agent_id;
-            let mut new_session = parsed["new_session"].as_bool().unwrap_or(false);
-            if parsed["parallel"].as_bool().unwrap_or(false)
-                && pinned_session.is_none()
-                && state.kernel.is_busy(agent_id)
-            {
-                if let Ok(Some(worker)) = state.kernel.worker_for(agent_id) {
-                    target = worker;
-                    new_session = true;
-                    let name = state
-                        .kernel
-                        .registry
-                        .get(worker)
-                        .map(|e| e.name)
-                        .unwrap_or_default();
-                    let _ = send_json(
-                        sender,
-                        &serde_json::json!({
-                            "type": "delegated",
-                            "agent_id": worker.to_string(),
-                            "agent_name": name,
-                        }),
-                    )
-                    .await;
-                }
-            }
+            // The message goes to the agent it names. (A `parallel` flag used by
+            // the removed assistant popup once diverted it to a worker copy.)
+            let target = agent_id;
+            let new_session = parsed["new_session"].as_bool().unwrap_or(false);
             // `new_session`: start a conversation named `title` and send there
-            // (the assistant popup's "new task"). Reported back as a
+            // (a "new task"). Reported back as a
             // `session` frame so the window knows where it is now. Like a
             // pinned send, it leaves the agent's current conversation alone.
             let pinned_session = match pinned_session {
@@ -1267,16 +1241,8 @@ async fn handle_text_message(
                     // (canonical session writes, JSONL mirror, compaction).
                     // We don't need its result for the response event.
                     let sender_bg = Arc::clone(sender);
-                    // A worker that took this in parallel sleeps once its
-                    // task is done, as one handed a task by `agent_delegate`.
-                    let worker_bg = (target != agent_id).then(|| Arc::clone(&state.kernel));
                     tokio::spawn(async move {
                         let outcome = handle.await;
-                        if let Some(kernel) = worker_bg {
-                            if !kernel.is_busy(target) {
-                                let _ = kernel.sleep_agent(target);
-                            }
-                        }
                         match outcome {
                             Ok(Err(e)) => {
                                 warn!("Agent post-processing failed: {e}");

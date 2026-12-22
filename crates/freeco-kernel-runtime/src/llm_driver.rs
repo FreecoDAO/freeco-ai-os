@@ -46,6 +46,9 @@ pub enum LlmError {
     /// Model not found.
     #[error("Model not found: {0}")]
     ModelNotFound(String),
+    /// The emergency stop cancelled or refused the call.
+    #[error("Emergency stop is engaged; the model call was cancelled")]
+    Halted,
 }
 
 /// A request to an LLM for completion.

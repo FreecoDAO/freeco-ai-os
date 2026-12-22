@@ -5,9 +5,10 @@ mate rolled into one. This guide shows you how to go from an idea to a running
 organization where AI agent teams handle planning, communications, a website, sales,
 production, development, and accounting — with you approving the important decisions.*
 
-> **Where to start:** open FreEco.ai and click the **✦ Freeco** button in the bottom‑right
-> corner of any screen. Tell it — by typing or by holding the mic to talk — what you want
-> to build. Freeco routes you to the right builder and walks you through each step.
+> **Where to start:** open FreEco.ai and open **Chat**. A fresh installation starts one
+> agent, the **FreEco.AI Ethical Concierge & Assistant**, and the chat opens it first.
+> Tell it — by typing or by holding the mic to talk — what you want to build. It creates
+> and manages the other agents for you, hands them the work and checks the results.
 
 ---
 

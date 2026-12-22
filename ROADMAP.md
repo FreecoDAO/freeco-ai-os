@@ -1062,6 +1062,11 @@ Open:
 
 ## Unreleased
 
+- 🟨 The emergency STOP halts the whole system. It cuts model connections, aborts runs, stops loops, cron, triggers and tools, and stays stopped across a restart until the owner resumes it. The desktop tray has an Emergency STOP item.
+- 🟨 "Allow always" is replaced by "Allow for this conversation". An allowance covers one agent and one conversation, is held in memory only, and ends with the conversation, when the agent is stopped, after 12 hours, or on restart. The owner can list and revoke allowances one by one, per conversation, per agent or all at once from Settings > Approvals, the API, channel commands (`/allowances`, `/revoke`) and the CLI. Every grant and revoke is audited. The stored global grants are deleted by the v19 schema upgrade.
+- 🟨 A fresh install starts one main agent, the FreEco.AI Ethical Concierge & Assistant, which manages subagents (create, pause, wake, remove), checks their work on the task board and runs schedules, including a periodic security self-check. "Stop" pauses an agent (or its hand) instead of deleting it; the kernel refuses to kill the protected assistant; CLI `agent pause`/`resume`. The floating "Ask Freeco" widget is removed in favour of the Chat page.
+- 🟨 Review fixes: "Revoke all for this conversation" works from the dashboard, engage and release of the emergency stop are serialised, missed cron jobs move forward before the stop is released, and the approval prompt's "Pause" is renamed "Emergency STOP" because it denies the waiting requests.
+
 ## Planned — containers, users, local and cloud
 
 The sequence matters more than the items. Phase 1 is a gate: every later phase

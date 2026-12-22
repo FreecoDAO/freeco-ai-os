@@ -2,6 +2,8 @@
 
 FreEco.ai ships with **38 pre-built agent templates** organized into 4 performance tiers. Each template is a ready-to-spawn `agent.toml` manifest located in the `agents/` directory. Templates cover software engineering, business operations, personal productivity, and everyday tasks.
 
+A fresh installation starts none of them: it starts the one main agent (the FreEco.AI Ethical Concierge & Assistant, `agents/freeco-concierge-assistant/`), which creates other agents when work needs them. Spawn a template yourself with `freeco-ai agent new` or from the dashboard.
+
 ## Quick Start
 
 Spawn any template from the CLI:

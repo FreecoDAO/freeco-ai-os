@@ -378,27 +378,36 @@ pub trait KernelHandle: Send + Sync {
         Ok(true) // Default: auto-approve
     }
 
-    /// [`request_approval`](Self::request_approval), saying what "Always
-    /// allow" would store for this call (`permission_rules::remember_prefix`).
-    /// `None` means the call can never be remembered. Handles without a
-    /// grant store ignore it.
+    /// [`request_approval`](Self::request_approval), saying what "Allow for
+    /// this conversation" would store for this call
+    /// (`permission_rules::remember_prefix`) and which conversation it is in.
+    /// `None` for the prefix, or no session, means the call can never be
+    /// remembered. Handles without an allowance store ignore both.
     async fn request_approval_rememberable(
         &self,
         agent_id: &str,
+        session_id: Option<&str>,
         tool_name: &str,
         action_summary: &str,
         purpose: Option<&str>,
         remember_prefix: Option<&str>,
     ) -> Result<bool, String> {
-        let _ = remember_prefix;
+        let _ = (session_id, remember_prefix);
         self.request_approval(agent_id, tool_name, action_summary, purpose)
             .await
     }
 
-    /// Whether the owner already chose "Always allow" for this agent, tool
-    /// and command prefix. Default: no grants.
-    fn has_permission_grant(&self, agent_id: &str, tool_name: &str, command_prefix: &str) -> bool {
-        let _ = (agent_id, tool_name, command_prefix);
+    /// Whether the owner already chose "Allow for this conversation" for
+    /// this agent, conversation (session), tool and command prefix, and the
+    /// allowance has not expired or been revoked. Default: no allowances.
+    fn has_permission_grant(
+        &self,
+        agent_id: &str,
+        session_id: &str,
+        tool_name: &str,
+        command_prefix: &str,
+    ) -> bool {
+        let _ = (agent_id, session_id, tool_name, command_prefix);
         false
     }
 
@@ -692,6 +701,13 @@ pub trait KernelHandle: Send + Sync {
     /// Every model in the catalog, with whether it can be used right now.
     fn list_model_choices(&self) -> Vec<ModelChoice> {
         Vec::new()
+    }
+
+    /// The kernel's emergency-stop latch. The agent loop and tool runner
+    /// check it before every model call and tool; `None` falls back to the
+    /// process-wide latch ([`crate::estop::global`]).
+    fn emergency_stop(&self) -> Option<std::sync::Arc<crate::estop::EmergencyStop>> {
+        None
     }
 }
 

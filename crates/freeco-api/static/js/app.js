@@ -190,32 +190,67 @@ document.addEventListener('alpine:init', function() {
     updateAvailable: false,
     updateLatest: '',
     frozen: false,
+    frozenSince: '',
     freezeBusy: false,
 
+    // Polled every 5 s (see init) so every open tab shows the latch, which
+    // lives in the kernel and survives a daemon restart.
     async refreshFreeze() {
       try {
         var result = await FreecoAPI.get('/api/system/freeze');
         this.frozen = !!result.frozen;
+        this.frozenSince = result.frozen ? (result.engaged_at || '') : '';
       } catch(e) { /* do not obscure the dashboard when the optional control is unavailable */ }
     },
 
-    async toggleEmergencyFreeze() {
+    // Engage only. Never releases: pressing STOP (or an approval's Pause)
+    // while already stopped keeps the system stopped.
+    async engageEmergencyStop() {
       if (this.freezeBusy) return;
       this.freezeBusy = true;
       try {
-        if (this.frozen) {
-          var released = await FreecoAPI.del('/api/system/freeze');
-          this.frozen = !!released.frozen;
-          FreecoToast.success('Emergency stop released. ' + (released.resumed || 0) + ' agent(s) resumed.');
-        } else {
-          var engaged = await FreecoAPI.post('/api/system/freeze', {});
-          this.frozen = !!engaged.frozen;
-          FreecoToast.warn('Emergency stop engaged. ' + (engaged.suspended || 0) + ' agent(s) paused.');
-        }
+        var engaged = await FreecoAPI.post('/api/system/freeze', {});
+        this.frozen = !!engaged.frozen;
+        FreecoToast.warn('EMERGENCY STOP engaged. Everything is halted: '
+          + (engaged.runs_aborted || 0) + ' run(s) cancelled, '
+          + (engaged.suspended || 0) + ' agent(s) paused.'
+          + (engaged.persisted === false ? ' Warning: it could not be saved to disk and will not survive a restart.' : ''));
+        this.refreshFreeze();
       } catch(e) {
-        FreecoToast.error('Could not change emergency stop: ' + e.message);
+        FreecoToast.error('Could not engage the emergency stop: ' + e.message);
       }
       this.freezeBusy = false;
+    },
+
+    // Release asks first, then sends the confirmation the server requires.
+    releaseEmergencyStop() {
+      if (this.freezeBusy) return;
+      var self = this;
+      FreecoToast.confirm(
+        'Resume the system?',
+        'The emergency stop is engaged and nothing is running. Resuming lets agents, schedules, triggers and background work start again. Continue?',
+        async function() {
+          self.freezeBusy = true;
+          try {
+            var released = await FreecoAPI.del('/api/system/freeze', { confirm: 'RESUME' });
+            self.frozen = !!released.frozen;
+            if (!self.frozen) self.frozenSince = '';
+            FreecoToast.success('Emergency stop released. The system is running again.');
+          } catch(e) {
+            FreecoToast.error('Could not release the emergency stop: ' + e.message);
+          }
+          self.freezeBusy = false;
+        }
+      );
+    },
+
+    // The STOP button: engages when running, asks to resume when stopped.
+    async toggleEmergencyFreeze() {
+      if (this.frozen) {
+        this.releaseEmergencyStop();
+      } else {
+        await this.engageEmergencyStop();
+      }
     },
 
     // Quiet daily update check (Settings → System has the manual button
@@ -952,6 +987,29 @@ window.addEventListener('freeco-open-agent', function (ev) {
   window.dispatchEvent(new CustomEvent('freeco-navigate', { detail: 'agents' }));
 });
 
+// Open the main agent's conversation on the Chat page, with `ask` placed in
+// the input (never sent). The main agent is whichever the daemon names at
+// /api/assistant; with none registered this still lands on the agent list.
+function openMainAssistantChat(ask) {
+  function go(id) {
+    if (id) window.dispatchEvent(new CustomEvent('freeco-open-agent', { detail: id }));
+    else window.dispatchEvent(new CustomEvent('freeco-navigate', { detail: 'agents' }));
+    if (ask) {
+      setTimeout(function () {
+        window.dispatchEvent(new CustomEvent('freeco-prefill-chat', { detail: ask }));
+      }, 200);
+    }
+  }
+  if (typeof FreecoAPI === 'undefined') { go(null); return; }
+  var store = (typeof Alpine !== 'undefined') ? Alpine.store('app') : null;
+  var ready = store && store.refreshAgents ? store.refreshAgents() : Promise.resolve();
+  Promise.resolve(ready).then(function () {
+    return FreecoAPI.get('/api/assistant');
+  }).then(function (who) {
+    go(who && who.id ? who.id : null);
+  }).catch(function () { go(null); });
+}
+
 // Deep links: /?ask=...&agent=...
 //
 // This is what makes the assistant's action reachable from outside the
@@ -981,27 +1039,25 @@ window.addEventListener('freeco-open-agent', function (ev) {
         window.dispatchEvent(new CustomEvent('freeco-open-agent', { detail: link.agent }));
         if (link.ask) window.dispatchEvent(new CustomEvent('freeco-prefill-chat', { detail: link.ask }));
       } else {
-        window.dispatchEvent(new CustomEvent('freeco-open'));
-        if (link.ask) window.dispatchEvent(new CustomEvent('freeco-prefill', { detail: link.ask }));
+        openMainAssistantChat(link.ask);
       }
     }, 400);
   });
 })();
 
-// Widget mode: /?widget=1 shows only the assistant, filling its own window.
-//
-// The desktop "FreEco Assistant" shortcut opens this in a small app window, so
-// the assistant can sit beside other work without the whole dashboard. The
-// parameter stays in the address (unlike a deep link) so a reload keeps the
-// mode. Styling is in components.css under `html.widget-mode`.
+// /?widget=1 used to show only the floating assistant widget. The widget is
+// gone: the main agent lives in the Chat page, so the desktop "FreEco
+// Assistant" shortcut and any saved link open that chat instead of a blank
+// window.
 (function () {
   var widget = false;
   try { widget = new URLSearchParams(window.location.search).get('widget') === '1'; } catch (e) { /* ignore */ }
   if (!widget) return;
-  document.documentElement.classList.add('widget-mode');
-  try { document.title = 'FreEco Assistant'; } catch (e) { /* ignore */ }
+  try {
+    window.history.replaceState({}, '', window.location.pathname + window.location.hash);
+  } catch (e) { /* ignore */ }
   window.addEventListener('DOMContentLoaded', function () {
-    setTimeout(function () { window.dispatchEvent(new CustomEvent('freeco-open')); }, 300);
+    setTimeout(function () { openMainAssistantChat(''); }, 300);
   });
 })();
 

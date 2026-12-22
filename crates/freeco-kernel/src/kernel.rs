@@ -115,6 +115,23 @@ impl LlmDriver for StubDriver {
     }
 }
 
+/// What engaging the emergency stop did.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct EstopReport {
+    /// The stop is engaged (always true after an engage).
+    pub engaged: bool,
+    /// `estop.json` was written, so the stop survives a restart.
+    pub persisted: bool,
+    /// Spawned agent runs that were still going and were aborted.
+    pub runs_aborted: usize,
+    /// Background loops stopped.
+    pub loops_stopped: usize,
+    /// Managed persistent processes killed.
+    pub processes_killed: usize,
+    /// Running agents marked Suspended.
+    pub agents_suspended: usize,
+}
+
 pub struct FreecoKernel {
     /// Kernel configuration.
     pub config: KernelConfig,
@@ -161,6 +178,23 @@ pub struct FreecoKernel {
     >,
     /// Tracks running agent tasks for cancellation support.
     pub running_tasks: dashmap::DashMap<AgentId, tokio::task::AbortHandle>,
+    /// The owner's emergency stop. While engaged nothing runs: no agent
+    /// turn, model call, tool, cron job, trigger or background loop. Stored
+    /// in `<home>/estop.json`, so it survives a restart.
+    pub estop: Arc<freeco_kernel_runtime::estop::EmergencyStop>,
+    /// Every spawned agent run still in flight, keyed by a run number, so
+    /// the emergency stop can abort them all. `running_tasks` keeps only the
+    /// latest run per agent.
+    estop_runs: dashmap::DashMap<u64, tokio::task::AbortHandle>,
+    /// Source of the run numbers in `estop_runs`.
+    next_run_id: std::sync::atomic::AtomicU64,
+    /// Agents the emergency stop marked Suspended; set back to Running when
+    /// it is released.
+    estop_suspended: dashmap::DashSet<AgentId>,
+    /// The daemon booted with the stop engaged, so hands, background loops,
+    /// the OFP node and the WhatsApp gateway were not started. Releasing the
+    /// stop starts them.
+    estop_deferred_boot: std::sync::atomic::AtomicBool,
     /// MCP server connections (lazily initialized at start_background_agents).
     pub mcp_connections: tokio::sync::Mutex<Vec<freeco_kernel_runtime::mcp::McpConnection>>,
     /// MCP tool definitions cache (populated after connections are established).
@@ -1099,6 +1133,20 @@ impl FreecoKernel {
             }
         }
 
+        // The emergency stop, loaded from `<home>/estop.json`: a daemon that
+        // was stopped comes back stopped.
+        let estop = Arc::new(freeco_kernel_runtime::estop::EmergencyStop::load(
+            &config.home_dir,
+        ));
+        if estop.is_engaged() {
+            warn!("Emergency stop is engaged (estop.json present): nothing will run until the owner resumes");
+        }
+        // Process-wide copy for code with no kernel handle. Not in unit
+        // tests: many kernels share one test process, and one test engaging
+        // its stop must not halt the others.
+        #[cfg(not(test))]
+        freeco_kernel_runtime::estop::install_global(Arc::clone(&estop));
+
         // Use the chain, or create a stub driver if everything failed
         let driver: Arc<dyn LlmDriver> = if driver_chain.len() > 1 {
             Arc::new(
@@ -1112,6 +1160,8 @@ impl FreecoKernel {
             warn!("No LLM drivers available — agents will return errors until a provider is configured");
             Arc::new(StubDriver) as Arc<dyn LlmDriver>
         };
+        // Every call through the default driver obeys the emergency stop.
+        let driver = drivers::latched::LatchedDriver::wrap(driver, Arc::clone(&estop));
 
         // Initialize metering engine (shares the same SQLite connection as the memory substrate)
         let metering = Arc::new(MeteringEngine::new(Arc::new(
@@ -1487,6 +1537,7 @@ impl FreecoKernel {
 
         // Initialize execution approval manager
         let approval_manager = crate::approval::ApprovalManager::new(config.approval.clone());
+        approval_manager.set_emergency_stop(Arc::clone(&estop));
 
         // Initialize binding/broadcast/auto-reply from config
         let initial_bindings = config.bindings.clone();
@@ -1513,6 +1564,11 @@ impl FreecoKernel {
             skill_registry: std::sync::RwLock::new(skill_registry),
             skill_config_overrides: std::sync::RwLock::new(None),
             running_tasks: dashmap::DashMap::new(),
+            estop: Arc::clone(&estop),
+            estop_runs: dashmap::DashMap::new(),
+            next_run_id: std::sync::atomic::AtomicU64::new(1),
+            estop_suspended: dashmap::DashSet::new(),
+            estop_deferred_boot: std::sync::atomic::AtomicBool::new(false),
             mcp_connections: tokio::sync::Mutex::new(Vec::new()),
             mcp_tools: std::sync::Mutex::new(Vec::new()),
             a2a_task_store: freeco_kernel_runtime::a2a::A2aTaskStore::default(),
@@ -1705,7 +1761,14 @@ impl FreecoKernel {
                     // immediately flag the agent as unresponsive due to stale
                     // persisted timestamps from before the shutdown.
                     let mut restored_entry = entry;
-                    restored_entry.state = AgentState::Running;
+                    // Stopped by the emergency stop: the agent comes back
+                    // Suspended and is set Running when the stop is released.
+                    if kernel.estop.is_engaged() {
+                        restored_entry.state = AgentState::Suspended;
+                        kernel.estop_suspended.insert(agent_id);
+                    } else {
+                        restored_entry.state = AgentState::Running;
+                    }
                     restored_entry.last_active = chrono::Utc::now();
 
                     // Resolve exec_policy on every restart so that edits to
@@ -1889,34 +1952,20 @@ impl FreecoKernel {
             }
         }
 
-        // If no agents exist (fresh install), spawn a default assistant
+        // If no agents exist (fresh install), start the one main agent: the
+        // FreEco.AI Ethical Concierge & Assistant, which creates, sleeps,
+        // wakes and removes the other agents and checks their work. Existing
+        // installations have agents and are left exactly as they are.
         if kernel.registry.list().is_empty() {
-            info!("No agents found — spawning default assistant");
-            let dm = &kernel.config.default_model;
-            let manifest = AgentManifest {
-                name: "assistant".to_string(),
-                description: "General-purpose assistant".to_string(),
-                model: freeco_types::agent::ModelConfig {
-                    provider: dm.provider.clone(),
-                    model: dm.model.clone(),
-                    system_prompt: "You are a helpful AI assistant.".to_string(),
-                    api_key_env: if dm.api_key_env.is_empty() {
-                        None
-                    } else {
-                        Some(dm.api_key_env.clone())
-                    },
-                    base_url: dm.base_url.clone(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            // Same reasoning as the on-disk agents above: the built-in
-            // assistant must come back with the same id after a reinstall, or
-            // it loses every conversation the user ever had with it.
-            let stable_id = freeco_types::agent::AgentId::from_string("builtin:assistant");
+            info!("No agents found — starting the main assistant");
+            let manifest = main_assistant_manifest();
+            // Same reasoning as the on-disk agents above: the main assistant
+            // must come back with the same id after a reinstall, or it loses
+            // every conversation the user ever had with it.
+            let stable_id = freeco_types::agent::AgentId::from_string(MAIN_ASSISTANT_ID);
             match kernel.spawn_agent_with_parent(manifest, None, Some(stable_id)) {
-                Ok(id) => info!(id = %id, "Default assistant spawned"),
-                Err(e) => warn!("Failed to spawn default assistant: {e}"),
+                Ok(id) => info!(id = %id, "Main assistant started"),
+                Err(e) => warn!("Failed to start the main assistant: {e}"),
             }
         }
 
@@ -1933,6 +1982,19 @@ impl FreecoKernel {
                     warn!(agent = %entry.name, "{warning}");
                 }
             }
+        }
+
+        // The schema upgrade removed the old global "Always allow" grants:
+        // record how many, so the owner can see what was withdrawn.
+        if let Some(dropped) = freeco_memory::migration::take_dropped_global_grants() {
+            kernel.audit_log.record(
+                "system".to_string(),
+                freeco_kernel_runtime::audit::AuditAction::ConfigChange,
+                format!(
+                    "removed {dropped} global \"Always allow\" grant(s): allowances now last one conversation only and are asked for again"
+                ),
+                "ok",
+            );
         }
 
         info!("Freeco kernel booted successfully");
@@ -2353,6 +2415,11 @@ impl FreecoKernel {
             self.ended_conversations.clear();
         }
         self.ended_conversations.insert(session_id);
+        // "Allow for this conversation" ends with the conversation.
+        let revoked = self
+            .approval_manager
+            .revoke_session(&session_id.0.to_string());
+        self.audit_revoked(&revoked, "conversation ended");
     }
 
     /// The lock for one conversation, created on first use.
@@ -2986,6 +3053,14 @@ impl FreecoKernel {
             e
         };
 
+        // Emergency stop: nothing runs while it is engaged. This one check
+        // covers channels, cron, triggers, background ticks, workflows, team
+        // runs, webhooks, the OpenAI-compatible API, OFP, A2A and comms.
+        self.estop
+            .check()
+            .map_err(KernelError::Freeco)
+            .map_err(refused)?;
+
         // Enforce quota before running the agent loop
         self.scheduler
             .check_quota(agent_id)
@@ -3002,43 +3077,51 @@ impl FreecoKernel {
             .map_err(refused)?;
         entry.session_id = session_id;
 
-        // Dispatch based on module type
-        let result = if entry.manifest.module.starts_with("wasm:") {
-            self.execute_wasm_agent(&entry, message, kernel_handle)
+        // Dispatch based on module type. The whole run is raced against the
+        // emergency stop: engaging it drops the run, which closes its model
+        // connection and kills its child processes.
+        let run = async {
+            if entry.manifest.module.starts_with("wasm:") {
+                self.execute_wasm_agent(&entry, message, kernel_handle)
+                    .await
+            } else if entry.manifest.module.starts_with("python:") {
+                self.execute_python_agent(&entry, agent_id, message).await
+            } else if crate::freeco_agents::is_freeco_module(&entry.manifest.module) {
+                // Native FreEco edition agents (CEO / Secretary / Shopping).
+                crate::freeco_agents::execute(
+                    &entry.manifest.module,
+                    &entry.manifest.name,
+                    message,
+                    &agent_id.to_string(),
+                )
                 .await
-        } else if entry.manifest.module.starts_with("python:") {
-            self.execute_python_agent(&entry, agent_id, message).await
-        } else if crate::freeco_agents::is_freeco_module(&entry.manifest.module) {
-            // Native FreEco edition agents (CEO / Secretary / Shopping).
-            crate::freeco_agents::execute(
-                &entry.manifest.module,
-                &entry.manifest.name,
-                message,
-                &agent_id.to_string(),
-            )
-            .await
-            .map(|out| freeco_kernel_runtime::agent_loop::AgentLoopResult {
-                served_by_fallback: None,
-                response: out.response,
-                total_usage: Default::default(),
-                iterations: 1,
-                cost_usd: None,
-                silent: false,
-                directives: Default::default(),
-            })
-            .map_err(|e| KernelError::Freeco(FreecoError::Internal(e)))
-        } else {
-            // Default: LLM agent loop (builtin:chat or any unrecognized module)
-            self.execute_llm_agent(
-                &entry,
-                agent_id,
-                message,
-                kernel_handle,
-                content_blocks,
-                sender_id,
-                sender_name,
-            )
-            .await
+                .map(|out| freeco_kernel_runtime::agent_loop::AgentLoopResult {
+                    served_by_fallback: None,
+                    response: out.response,
+                    total_usage: Default::default(),
+                    iterations: 1,
+                    cost_usd: None,
+                    silent: false,
+                    directives: Default::default(),
+                })
+                .map_err(|e| KernelError::Freeco(FreecoError::Internal(e)))
+            } else {
+                // Default: LLM agent loop (builtin:chat or any unrecognized module)
+                self.execute_llm_agent(
+                    &entry,
+                    agent_id,
+                    message,
+                    kernel_handle,
+                    content_blocks,
+                    sender_id,
+                    sender_name,
+                )
+                .await
+            }
+        };
+        let result = match self.estop.guard(run).await {
+            Ok(result) => result,
+            Err(halted) => Err(KernelError::Freeco(halted)),
         };
 
         match result {
@@ -3046,8 +3129,8 @@ impl FreecoKernel {
                 // Record token usage for quota tracking
                 self.scheduler.record_usage(agent_id, &result.total_usage);
 
-                // Update last active time
-                let _ = self.registry.set_state(agent_id, AgentState::Running);
+                // Update last active time. A Suspended agent stays Suspended.
+                let _ = self.registry.mark_ran(agent_id);
 
                 // SECURITY: Record successful message in audit trail
                 crate::audit_trail::record_message(
@@ -3189,6 +3272,9 @@ impl FreecoKernel {
         tokio::sync::mpsc::Receiver<StreamEvent>,
         tokio::task::JoinHandle<KernelResult<AgentLoopResult>>,
     )> {
+        // Emergency stop: nothing starts while it is engaged.
+        self.estop.check().map_err(KernelError::Freeco)?;
+
         // Enforce quota before spawning the streaming task
         self.scheduler
             .check_quota(agent_id)
@@ -3244,9 +3330,7 @@ impl FreecoKernel {
                         kernel_clone
                             .scheduler
                             .record_usage(agent_id, &result.total_usage);
-                        let _ = kernel_clone
-                            .registry
-                            .set_state(agent_id, AgentState::Running);
+                        let _ = kernel_clone.registry.mark_ran(agent_id);
                         crate::audit_trail::record_message(
                             &kernel_clone.audit_log,
                             agent_id,
@@ -3271,6 +3355,7 @@ impl FreecoKernel {
                 }
             });
 
+            self.track_run(&handle);
             return Ok((rx, handle));
         }
 
@@ -3673,9 +3758,7 @@ impl FreecoKernel {
                             tool_calls: result.iterations.saturating_sub(1),
                         });
 
-                    let _ = kernel_clone
-                        .registry
-                        .set_state(agent_id, AgentState::Running);
+                    let _ = kernel_clone.registry.mark_ran(agent_id);
 
                     // SECURITY: Record the message in the audit trail, as the
                     // non-streaming path does.
@@ -3720,6 +3803,7 @@ impl FreecoKernel {
 
         // Store abort handle for cancellation support
         self.running_tasks.insert(agent_id, handle.abort_handle());
+        self.track_run(&handle);
 
         Ok((rx, handle))
     }
@@ -5060,6 +5144,185 @@ impl FreecoKernel {
         Ok((input_tokens, output_tokens, cost))
     }
 
+    /// Remember a spawned run so the emergency stop can abort it. A run
+    /// registered just after the stop engaged is aborted at once.
+    fn track_run<T>(&self, handle: &tokio::task::JoinHandle<T>) {
+        self.estop_runs.retain(|_, h| !h.is_finished());
+        let id = self
+            .next_run_id
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.estop_runs.insert(id, handle.abort_handle());
+        if self.estop.is_engaged() {
+            handle.abort();
+        }
+    }
+
+    /// Engage the emergency stop: halt the whole system at once.
+    ///
+    /// In this order: the latch is written to `estop.json` and set, which
+    /// cancels every model call in flight (each driver is a
+    /// `LatchedDriver`), every tool wait and every approval wait; then every
+    /// spawned run is aborted, every background loop stopped, every managed
+    /// process killed, and every running agent marked Suspended. Cron,
+    /// triggers, heartbeat recovery, hand activation and new runs are refused
+    /// until [`Self::release_emergency_stop`].
+    pub async fn engage_emergency_stop(&self, actor: &str, reason: &str) -> EstopReport {
+        let persisted = match self.estop.engage(actor, reason) {
+            Ok(_) => true,
+            Err(e) => {
+                warn!("Emergency stop engaged, but estop.json could not be written: {e}");
+                false
+            }
+        };
+
+        let mut runs_aborted = 0;
+        let ids: Vec<u64> = self.estop_runs.iter().map(|e| *e.key()).collect();
+        for id in ids {
+            if let Some((_, handle)) = self.estop_runs.remove(&id) {
+                if !handle.is_finished() {
+                    runs_aborted += 1;
+                }
+                handle.abort();
+            }
+        }
+        let agents: Vec<AgentId> = self.running_tasks.iter().map(|e| *e.key()).collect();
+        for agent in agents {
+            if let Some((_, handle)) = self.running_tasks.remove(&agent) {
+                handle.abort();
+            }
+        }
+
+        let loops_stopped = self.background.stop_all();
+        let processes_killed = self.process_manager.kill_all().await;
+
+        let mut agents_suspended = 0;
+        for entry in self.registry.list() {
+            if matches!(entry.state, AgentState::Running | AgentState::Created) {
+                let _ = self.registry.set_state(entry.id, AgentState::Suspended);
+                self.estop_suspended.insert(entry.id);
+                agents_suspended += 1;
+            }
+        }
+
+        self.audit_log.record(
+            "system",
+            freeco_kernel_runtime::audit::AuditAction::ConfigChange,
+            format!(
+                "emergency stop engaged by {actor}: {reason} (runs aborted {runs_aborted}, \
+                 loops stopped {loops_stopped}, processes killed {processes_killed}, \
+                 agents suspended {agents_suspended})"
+            ),
+            if persisted { "ok" } else { "ok, not persisted" },
+        );
+        warn!(
+            actor,
+            runs_aborted,
+            loops_stopped,
+            processes_killed,
+            agents_suspended,
+            persisted,
+            "EMERGENCY STOP engaged"
+        );
+
+        EstopReport {
+            engaged: true,
+            persisted,
+            runs_aborted,
+            loops_stopped,
+            processes_killed,
+            agents_suspended,
+        }
+    }
+
+    /// Release the emergency stop. Agents it suspended are set Running,
+    /// cron jobs missed while stopped move to their next time (they do not
+    /// all fire at once), and background loops start again. When the daemon
+    /// booted stopped, what boot skipped starts now: hands, background
+    /// loops, the OFP node and the WhatsApp gateway.
+    ///
+    /// Returns `Ok(false)` when the stop was not engaged.
+    pub fn release_emergency_stop(self: &Arc<Self>, actor: &str) -> KernelResult<bool> {
+        // Move missed cron jobs forward while the stop is still engaged: the
+        // cron tick skips while engaged, so no tick can claim the overdue
+        // jobs between the release and this step. If the release then
+        // fails, the jobs have only moved to their next time.
+        if self.estop.is_engaged() {
+            let moved = self.cron_scheduler.skip_missed();
+            if moved > 0 {
+                info!(
+                    moved,
+                    "Cron jobs missed during the emergency stop moved to their next time"
+                );
+                if let Err(e) = self.cron_scheduler.persist() {
+                    warn!("Failed to persist cron jobs after the emergency stop: {e}");
+                }
+            }
+        }
+
+        let was = self.estop.release().map_err(|e| {
+            KernelError::Freeco(FreecoError::Internal(format!(
+                "Could not remove estop.json, the emergency stop stays engaged: {e}"
+            )))
+        })?;
+        if !was {
+            return Ok(false);
+        }
+
+        let ids: Vec<AgentId> = self.estop_suspended.iter().map(|e| *e.key()).collect();
+        for id in ids {
+            self.estop_suspended.remove(&id);
+            if self
+                .registry
+                .get(id)
+                .is_some_and(|e| e.state == AgentState::Suspended)
+            {
+                let _ = self.registry.set_state(id, AgentState::Running);
+            }
+        }
+
+        if self
+            .estop_deferred_boot
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.start_autonomous_work();
+        } else {
+            self.restart_background_loops();
+        }
+
+        self.audit_log.record(
+            "system",
+            freeco_kernel_runtime::audit::AuditAction::ConfigChange,
+            format!("emergency stop released by {actor}"),
+            "ok",
+        );
+        warn!(actor, "Emergency stop released");
+        Ok(true)
+    }
+
+    /// Start the continuous and periodic loops that are not running, as boot
+    /// does (asleep agents, worker copies and paused hands excluded).
+    fn restart_background_loops(self: &Arc<Self>) {
+        for entry in self.registry.list() {
+            if matches!(
+                entry.manifest.schedule,
+                ScheduleMode::Reactive | ScheduleMode::Proactive { .. }
+            ) {
+                continue;
+            }
+            if self.background.is_running(entry.id)
+                || is_asleep(&entry.manifest)
+                || is_worker(&entry.manifest)
+                || self
+                    .hand_registry
+                    .find_by_agent(entry.id)
+                    .is_some_and(|inst| inst.status == freeco_hands::HandStatus::Paused)
+            {
+                continue;
+            }
+            self.start_background_for_agent(entry.id, &entry.name, &entry.manifest.schedule);
+        }
+    }
+
     /// Cancel an agent's currently running LLM task.
     pub fn stop_agent_run(&self, agent_id: AgentId) -> KernelResult<bool> {
         if let Some((_, handle)) = self.running_tasks.remove(&agent_id) {
@@ -5343,6 +5606,8 @@ impl FreecoKernel {
     ///
     /// See issue #890 — allows an orchestrator agent to wake other agents.
     pub fn activate_agent(&self, agent_id: AgentId) -> KernelResult<String> {
+        // Nothing wakes while the emergency stop is engaged.
+        self.estop.check().map_err(KernelError::Freeco)?;
         let entry = self
             .registry
             .get(agent_id)
@@ -5539,8 +5804,20 @@ impl FreecoKernel {
         Ok(Some(id))
     }
 
-    /// Kill an agent.
+    /// Kill an agent. The protected main assistant is refused: pause it
+    /// instead. Every caller (API, CLI, TUI, the `agent_kill` tool) goes
+    /// through here, so the protection cannot be bypassed by picking another
+    /// door.
     pub fn kill_agent(&self, agent_id: AgentId) -> KernelResult<()> {
+        if let Some(entry) = self.registry.get(agent_id) {
+            if is_protected_entry(&entry) {
+                return Err(KernelError::Freeco(FreecoError::CapabilityDenied(format!(
+                    "{} is the main assistant and holds your accumulated context, so it \
+                     cannot be deleted. Pause it instead; it can be resumed.",
+                    entry.name
+                ))));
+            }
+        }
         self.kill_agent_opts(agent_id, false)
     }
 
@@ -5554,6 +5831,10 @@ impl FreecoKernel {
         self.background.stop_agent(agent_id);
         self.scheduler.unregister(agent_id);
         self.capabilities.revoke_all(agent_id);
+        // A stopped agent keeps no allowances, in any conversation. An agent
+        // that replaces it under the same id starts without them too.
+        let revoked = self.approval_manager.revoke_agent(&agent_id.to_string());
+        self.audit_revoked(&revoked, "agent stopped");
         self.event_bus.unsubscribe_agent(agent_id);
         self.triggers.remove_agent_triggers(agent_id);
 
@@ -5634,6 +5915,9 @@ impl FreecoKernel {
         use freeco_kernel_runtime::llm_driver::CompletionRequest;
         use freeco_types::message::Message;
 
+        if self.estop.is_engaged() {
+            return Err(freeco_kernel_runtime::estop::HALTED_MESSAGE.to_string());
+        }
         let req = CompletionRequest {
             model: self.config.default_model.model.clone(),
             messages: vec![Message::user(user)],
@@ -5675,6 +5959,9 @@ impl FreecoKernel {
         use freeco_kernel_runtime::llm_driver::CompletionRequest;
         use freeco_types::message::Message;
 
+        if self.estop.is_engaged() {
+            return Err(freeco_kernel_runtime::estop::HALTED_MESSAGE.to_string());
+        }
         let Some(entry) = self.registry.get(agent_id) else {
             return self.complete_once(system, user, max_tokens).await;
         };
@@ -5868,6 +6155,9 @@ impl FreecoKernel {
         instance_name: Option<String>,
     ) -> KernelResult<freeco_hands::HandInstance> {
         use freeco_hands::HandError;
+
+        // No hand starts while the emergency stop is engaged.
+        self.estop.check().map_err(KernelError::Freeco)?;
 
         let def = self
             .hand_registry
@@ -6414,6 +6704,13 @@ impl FreecoKernel {
     /// Any matching triggers will dispatch messages to the subscribing agents.
     /// Returns the list of (agent_id, message) pairs that were triggered.
     pub async fn publish_event(&self, event: Event) -> Vec<(AgentId, String)> {
+        // Emergency stop: the event still reaches the bus (logs and
+        // notifications), but no trigger fires and no agent is woken.
+        if self.estop.is_engaged() {
+            self.event_bus.publish(event).await;
+            return Vec::new();
+        }
+
         // Evaluate triggers before publishing (so describe_event works on the event)
         let triggered = self.triggers.evaluate(&event);
 
@@ -6606,123 +6903,20 @@ impl FreecoKernel {
             Err(e) => warn!("Could not check for interrupted hand-offs: {e}"),
         }
 
-        // Restore previously active hands from persisted state
-        let state_path = self.config.home_dir.join("hand_state.json");
-        let saved_hands = freeco_hands::registry::HandRegistry::load_state_with_pause(&state_path);
-        if !saved_hands.is_empty() {
-            info!("Restoring {} persisted hand(s)", saved_hands.len());
-            for (hand_id, config, old_agent_id, paused) in saved_hands {
-                match self.activate_hand(&hand_id, config, None) {
-                    Ok(inst) => {
-                        info!(hand = %hand_id, instance = %inst.instance_id, paused, "Hand restored");
-                        // Restored paused: the service comes back, the agent
-                        // does not start waking itself again.
-                        if paused {
-                            if let Err(e) = self.pause_hand(inst.instance_id) {
-                                warn!(hand = %hand_id, error = %e, "Could not re-pause restored hand");
-                            }
-                        }
-                        // Reassign cron jobs and triggers from the pre-restart
-                        // agent ID to the newly spawned agent so scheduled tasks
-                        // and event triggers survive daemon restarts (issues
-                        // #402, #519). activate_hand only handles reassignment
-                        // when an existing agent is found in the live registry,
-                        // which is empty on a fresh boot.
-                        if let (Some(old_id), Some(new_id)) = (old_agent_id, inst.agent_id) {
-                            if old_id != new_id {
-                                let migrated =
-                                    self.cron_scheduler.reassign_agent_jobs(old_id, new_id);
-                                if migrated > 0 {
-                                    info!(
-                                        hand = %hand_id,
-                                        old_agent = %old_id,
-                                        new_agent = %new_id,
-                                        migrated,
-                                        "Reassigned cron jobs after restart"
-                                    );
-                                    if let Err(e) = self.cron_scheduler.persist() {
-                                        warn!(
-                                            "Failed to persist cron jobs after hand restore: {e}"
-                                        );
-                                    }
-                                }
-                                // Reassign triggers (#519). Currently a no-op on
-                                // cold boot (triggers are in-memory only), but
-                                // correct if trigger persistence is added later.
-                                let t_migrated =
-                                    self.triggers.reassign_agent_triggers(old_id, new_id);
-                                if t_migrated > 0 {
-                                    info!(
-                                        hand = %hand_id,
-                                        old_agent = %old_id,
-                                        new_agent = %new_id,
-                                        migrated = t_migrated,
-                                        "Reassigned triggers after restart"
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    Err(e) => warn!(hand = %hand_id, error = %e, "Failed to restore hand"),
-                }
-            }
-        }
-
-        let agents = self.registry.list();
-        let mut bg_agents: Vec<(freeco_types::agent::AgentId, String, ScheduleMode)> = Vec::new();
-
-        for entry in &agents {
-            if matches!(entry.manifest.schedule, ScheduleMode::Reactive) {
-                continue;
-            }
-            // A hand restored paused keeps its agent asleep. Without this the
-            // restore re-paused it and this loop started it again a moment
-            // later, so "paused" lasted until the next restart.
-            if self
-                .hand_registry
-                .find_by_agent(entry.id)
-                .is_some_and(|inst| inst.status == freeco_hands::HandStatus::Paused)
-            {
-                info!(agent = %entry.name, "Not starting background loop: its hand is paused");
-                continue;
-            }
-            if is_asleep(&entry.manifest) || is_worker(&entry.manifest) {
-                info!(agent = %entry.name, "Not starting background loop: asleep or a worker copy");
-                continue;
-            }
-            bg_agents.push((
-                entry.id,
-                entry.name.clone(),
-                entry.manifest.schedule.clone(),
-            ));
-        }
-
-        if !bg_agents.is_empty() {
-            let count = bg_agents.len();
-            let kernel = Arc::clone(self);
-            // Stagger agent startup to prevent rate-limit storm on shared providers.
-            // Each agent gets a 500ms delay before the next one starts.
-            tokio::spawn(async move {
-                for (i, (id, name, schedule)) in bg_agents.into_iter().enumerate() {
-                    kernel.start_background_for_agent(id, &name, &schedule);
-                    if i > 0 {
-                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                    }
-                }
-                info!("Started {count} background agent loop(s) (staggered)");
-            });
+        // Emergency stop engaged at boot: hands, background loops, the OFP
+        // node and the WhatsApp gateway wait for the owner to resume. The
+        // HTTP server, dashboard and MCP connections stay up so the owner
+        // can see the state and release it.
+        if self.estop.is_engaged() {
+            warn!("Emergency stop engaged: not starting hands, background loops, OFP or the WhatsApp gateway");
+            self.estop_deferred_boot
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        } else {
+            self.start_autonomous_work();
         }
 
         // Start heartbeat monitor for agent health checking
         self.start_heartbeat_monitor();
-
-        // Start OFP peer node if network is enabled
-        if self.config.network_enabled && !self.config.network.shared_secret.is_empty() {
-            let kernel = Arc::clone(self);
-            tokio::spawn(async move {
-                kernel.start_ofp_node().await;
-            });
-        }
 
         // Probe local providers for reachability and model discovery.
         //
@@ -6919,6 +7113,12 @@ impl FreecoKernel {
                         break;
                     }
 
+                    // Stopped: jobs are not claimed, so none is marked as
+                    // run. Releasing the stop moves what was missed forward.
+                    if kernel.estop.is_engaged() {
+                        continue;
+                    }
+
                     let due = kernel.cron_scheduler.due_jobs();
                     for job in due {
                         let job_name = job.name.clone();
@@ -6969,6 +7169,126 @@ impl FreecoKernel {
                     }
                 });
             }
+        }
+    }
+
+    /// What runs on its own: restored hands, background loops, the OFP node
+    /// and the WhatsApp gateway. Started at boot, or when the emergency stop
+    /// the daemon booted with is released.
+    fn start_autonomous_work(self: &Arc<Self>) {
+        // Restore previously active hands from persisted state
+        let state_path = self.config.home_dir.join("hand_state.json");
+        let saved_hands = freeco_hands::registry::HandRegistry::load_state_with_pause(&state_path);
+        if !saved_hands.is_empty() {
+            info!("Restoring {} persisted hand(s)", saved_hands.len());
+            for (hand_id, config, old_agent_id, paused) in saved_hands {
+                match self.activate_hand(&hand_id, config, None) {
+                    Ok(inst) => {
+                        info!(hand = %hand_id, instance = %inst.instance_id, paused, "Hand restored");
+                        // Restored paused: the service comes back, the agent
+                        // does not start waking itself again.
+                        if paused {
+                            if let Err(e) = self.pause_hand(inst.instance_id) {
+                                warn!(hand = %hand_id, error = %e, "Could not re-pause restored hand");
+                            }
+                        }
+                        // Reassign cron jobs and triggers from the pre-restart
+                        // agent ID to the newly spawned agent so scheduled tasks
+                        // and event triggers survive daemon restarts (issues
+                        // #402, #519). activate_hand only handles reassignment
+                        // when an existing agent is found in the live registry,
+                        // which is empty on a fresh boot.
+                        if let (Some(old_id), Some(new_id)) = (old_agent_id, inst.agent_id) {
+                            if old_id != new_id {
+                                let migrated =
+                                    self.cron_scheduler.reassign_agent_jobs(old_id, new_id);
+                                if migrated > 0 {
+                                    info!(
+                                        hand = %hand_id,
+                                        old_agent = %old_id,
+                                        new_agent = %new_id,
+                                        migrated,
+                                        "Reassigned cron jobs after restart"
+                                    );
+                                    if let Err(e) = self.cron_scheduler.persist() {
+                                        warn!(
+                                            "Failed to persist cron jobs after hand restore: {e}"
+                                        );
+                                    }
+                                }
+                                // Reassign triggers (#519). Currently a no-op on
+                                // cold boot (triggers are in-memory only), but
+                                // correct if trigger persistence is added later.
+                                let t_migrated =
+                                    self.triggers.reassign_agent_triggers(old_id, new_id);
+                                if t_migrated > 0 {
+                                    info!(
+                                        hand = %hand_id,
+                                        old_agent = %old_id,
+                                        new_agent = %new_id,
+                                        migrated = t_migrated,
+                                        "Reassigned triggers after restart"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => warn!(hand = %hand_id, error = %e, "Failed to restore hand"),
+                }
+            }
+        }
+
+        let agents = self.registry.list();
+        let mut bg_agents: Vec<(freeco_types::agent::AgentId, String, ScheduleMode)> = Vec::new();
+
+        for entry in &agents {
+            if matches!(entry.manifest.schedule, ScheduleMode::Reactive) {
+                continue;
+            }
+            // A hand restored paused keeps its agent asleep. Without this the
+            // restore re-paused it and this loop started it again a moment
+            // later, so "paused" lasted until the next restart.
+            if self
+                .hand_registry
+                .find_by_agent(entry.id)
+                .is_some_and(|inst| inst.status == freeco_hands::HandStatus::Paused)
+            {
+                info!(agent = %entry.name, "Not starting background loop: its hand is paused");
+                continue;
+            }
+            if is_asleep(&entry.manifest) || is_worker(&entry.manifest) {
+                info!(agent = %entry.name, "Not starting background loop: asleep or a worker copy");
+                continue;
+            }
+            bg_agents.push((
+                entry.id,
+                entry.name.clone(),
+                entry.manifest.schedule.clone(),
+            ));
+        }
+
+        if !bg_agents.is_empty() {
+            let count = bg_agents.len();
+            let kernel = Arc::clone(self);
+            // Stagger agent startup to prevent rate-limit storm on shared providers.
+            // Each agent gets a 500ms delay before the next one starts.
+            tokio::spawn(async move {
+                for (i, (id, name, schedule)) in bg_agents.into_iter().enumerate() {
+                    kernel.start_background_for_agent(id, &name, &schedule);
+                    if i > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    }
+                }
+                info!("Started {count} background agent loop(s) (staggered)");
+            });
+        }
+
+        // Start OFP peer node if network is enabled
+        if self.config.network_enabled && !self.config.network.shared_secret.is_empty() {
+            let kernel = Arc::clone(self);
+            tokio::spawn(async move {
+                kernel.start_ofp_node().await;
+            });
         }
 
         // Start WhatsApp Web gateway if WhatsApp channel is configured
@@ -7102,6 +7422,12 @@ impl FreecoKernel {
                 if kernel.supervisor.is_shutting_down() {
                     info!("Heartbeat monitor stopping (shutdown)");
                     break;
+                }
+
+                // Emergency stop: no recovery, no state changes, no events
+                // that could fire triggers.
+                if kernel.estop.is_engaged() {
+                    continue;
                 }
 
                 let statuses = check_agents(&kernel.registry, &config);
@@ -7277,6 +7603,14 @@ impl FreecoKernel {
                 }
             }
             info!(agent = %name, id = %agent_id, "Registered proactive triggers");
+        }
+
+        // No loop starts while the emergency stop is engaged; releasing the
+        // stop starts the loops (`release_emergency_stop`). Proactive
+        // triggers above stay registered but do not fire while stopped.
+        if self.estop.is_engaged() {
+            info!(agent = %name, "Not starting background loop: emergency stop engaged");
+            return;
         }
 
         // Start continuous/periodic loops
@@ -8133,13 +8467,21 @@ impl FreecoKernel {
             }
         }
 
+        // Every driver obeys the emergency stop: a call is refused while it
+        // is engaged and dropped (connection closed) the moment it is.
         if chain.len() > 1 {
-            return Ok(Arc::new(
-                freeco_kernel_runtime::drivers::fallback::FallbackDriver::with_models(chain),
+            return Ok(drivers::latched::LatchedDriver::wrap(
+                Arc::new(
+                    freeco_kernel_runtime::drivers::fallback::FallbackDriver::with_models(chain),
+                ),
+                Arc::clone(&self.estop),
             ));
         }
 
-        Ok(primary)
+        Ok(drivers::latched::LatchedDriver::wrap(
+            primary,
+            Arc::clone(&self.estop),
+        ))
     }
 
     /// Connect to all configured MCP servers and cache their tool definitions.
@@ -9217,6 +9559,11 @@ impl FreecoKernel {
     ) -> Result<String, String> {
         use freeco_types::scheduler::CronAction;
 
+        // Emergency stop: no job runs, manual runs included.
+        if self.estop.is_engaged() {
+            return Err(freeco_kernel_runtime::estop::HALTED_MESSAGE.to_string());
+        }
+
         let job_id = job.id;
         let agent_id = job.agent_id;
         let job_name = &job.name;
@@ -9709,6 +10056,59 @@ pub fn is_protected_agent(name: &str) -> bool {
         || (n.contains("assistant") && (n.contains("freeco") || n.contains("freeco.ai")))
 }
 
+/// Whether this registered agent is protected from deletion.
+///
+/// The name rule of [`is_protected_agent`], plus the main agent's fixed id
+/// (so a rename does not remove the protection), minus worker copies: a copy
+/// of the main agent is named "<main name> worker N", which matched the name
+/// rule, so a finished worker could never be removed.
+pub fn is_protected_entry(entry: &AgentEntry) -> bool {
+    if is_worker(&entry.manifest) {
+        return false;
+    }
+    entry.id == AgentId::from_string(MAIN_ASSISTANT_ID) || is_protected_agent(&entry.name)
+}
+
+/// Name of the one agent a fresh installation starts with.
+pub const MAIN_ASSISTANT_NAME: &str = "FreEco.AI Ethical Concierge & Assistant";
+
+/// Fixed id of the main agent. Kept from the generic assistant it replaces,
+/// so the agent comes back as itself after a reinstall and keeps its history.
+pub const MAIN_ASSISTANT_ID: &str = "builtin:assistant";
+
+/// The main agent's manifest, embedded so every way of installing (CLI,
+/// desktop app, Docker) starts the same agent without files on disk.
+pub const MAIN_ASSISTANT_MANIFEST: &str =
+    include_str!("../../../agents/freeco-concierge-assistant/agent.toml");
+
+/// The manifest a fresh installation boots with: the embedded main agent,
+/// or, should it ever fail to parse, a plain assistant under the same name
+/// so the installation still has an entry point.
+pub fn main_assistant_manifest() -> AgentManifest {
+    match toml::from_str::<AgentManifest>(MAIN_ASSISTANT_MANIFEST) {
+        Ok(mut m) => {
+            m.name = MAIN_ASSISTANT_NAME.to_string();
+            m
+        }
+        Err(e) => {
+            warn!("Embedded main assistant manifest is invalid, using a plain one: {e}");
+            AgentManifest {
+                name: MAIN_ASSISTANT_NAME.to_string(),
+                description: "Ethical concierge and assistant".to_string(),
+                tags: vec!["ceo".to_string()],
+                model: freeco_types::agent::ModelConfig {
+                    provider: "default".to_string(),
+                    model: "default".to_string(),
+                    system_prompt: "You are the FreEco.AI Ethical Concierge & Assistant."
+                        .to_string(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        }
+    }
+}
+
 /// A well-known agent ID used for shared memory operations across agents.
 /// This is a fixed UUID so all agents read/write to the same namespace.
 pub fn shared_memory_agent_id() -> AgentId {
@@ -10117,9 +10517,13 @@ impl FreecoKernel {
 }
 
 impl FreecoKernel {
-    /// Approve a pending request. With `remember`, also store the owner's
-    /// "Always allow" for its agent, tool and command prefix. A request on
-    /// the deny list carries no prefix and is approved once only.
+    /// Approve a pending request. With `remember`, also allow the same
+    /// agent, tool and command prefix for the rest of this conversation
+    /// only ("Allow for this conversation"). The allowance is held in memory
+    /// and ends with the conversation, at its hard expiry, when the agent is
+    /// stopped, when revoked, or on restart. A request on the deny list, or
+    /// one with no conversation, carries no prefix or session and is
+    /// approved once only.
     pub fn approve_pending(
         &self,
         request_id: uuid::Uuid,
@@ -10128,7 +10532,7 @@ impl FreecoKernel {
     ) -> Result<
         (
             freeco_types::approval::ApprovalResponse,
-            Option<freeco_memory::grants::PermissionGrant>,
+            Option<crate::approval::SessionGrant>,
         ),
         String,
     > {
@@ -10139,38 +10543,86 @@ impl FreecoKernel {
             Some(decided_by.to_string()),
         )?;
         let grant = match request {
-            Some(req) if remember => match req.remember_prefix.as_deref() {
-                Some(prefix) => match self.memory.grants().add(
-                    &req.agent_id,
-                    &req.tool_name,
-                    prefix,
-                    Some(decided_by),
-                ) {
-                    Ok(g) => {
-                        info!(
-                            agent_id = %req.agent_id,
-                            tool_name = %req.tool_name,
+            Some(req) if remember => {
+                match (req.remember_prefix.as_deref(), req.session_id.as_deref()) {
+                    (Some(prefix), Some(session_id)) => {
+                        let g = self.approval_manager.grant_session(
+                            &req.agent_id,
+                            session_id,
+                            &req.tool_name,
                             prefix,
-                            "Permission grant stored"
+                            Some(decided_by.to_string()),
                         );
                         self.audit_log.record(
                             req.agent_id.clone(),
                             freeco_kernel_runtime::audit::AuditAction::ConfigChange,
-                            format!("permission grant stored: {} '{}'", req.tool_name, prefix),
+                            format!(
+                                "allowed for this conversation: {} '{}' in session {} until {} (allowance {}, by {})",
+                                req.tool_name,
+                                prefix,
+                                session_id,
+                                g.expires_at.to_rfc3339(),
+                                g.id,
+                                decided_by
+                            ),
                             "ok",
                         );
                         Some(g)
                     }
-                    Err(e) => {
-                        warn!(error = %e, "Could not store permission grant");
-                        None
-                    }
-                },
-                None => None,
-            },
+                    _ => None,
+                }
+            }
             _ => None,
         };
         Ok((response, grant))
+    }
+
+    /// Revoke allowances and write one audit entry for each, so the owner
+    /// can see what was withdrawn and why.
+    fn audit_revoked(&self, revoked: &[crate::approval::SessionGrant], why: &str) {
+        for g in revoked {
+            self.audit_log.record(
+                g.agent_id.clone(),
+                freeco_kernel_runtime::audit::AuditAction::ConfigChange,
+                format!(
+                    "allowance revoked ({why}): {} '{}' in session {} (allowance {})",
+                    g.tool_name, g.command_prefix, g.session_id, g.id
+                ),
+                "ok",
+            );
+        }
+        if !revoked.is_empty() {
+            info!(count = revoked.len(), why, "Allowances revoked");
+        }
+    }
+
+    /// Every live "Allow for this conversation" allowance, newest first.
+    pub fn list_allowances(&self) -> Vec<crate::approval::SessionGrant> {
+        self.approval_manager.list_session_grants()
+    }
+
+    /// Revoke one allowance by id, audited. `by` names who revoked it.
+    pub fn revoke_allowance(
+        &self,
+        id: uuid::Uuid,
+        by: &str,
+    ) -> Option<crate::approval::SessionGrant> {
+        let g = self.approval_manager.revoke_grant(id)?;
+        self.audit_revoked(std::slice::from_ref(&g), &format!("by {by}"));
+        Some(g)
+    }
+
+    /// Revoke every allowance matching both filters (`None` matches any;
+    /// both `None` revokes everything), audited. Returns what was revoked.
+    pub fn revoke_allowances(
+        &self,
+        agent_id: Option<&str>,
+        session_id: Option<&str>,
+        by: &str,
+    ) -> Vec<crate::approval::SessionGrant> {
+        let revoked = self.approval_manager.revoke_matching(agent_id, session_id);
+        self.audit_revoked(&revoked, &format!("by {by}"));
+        revoked
     }
 }
 
@@ -10197,8 +10649,13 @@ impl FreecoKernel {
         purpose: Option<&str>,
         remember_prefix: Option<&str>,
         ask_first: Option<&str>,
+        session_id: Option<&str>,
     ) -> Result<bool, String> {
         use freeco_types::approval::{ApprovalDecision, ApprovalRequest as TypedRequest};
+
+        // An allowance is per conversation: with no conversation there is
+        // nothing to remember it for, so the call is allowed once only.
+        let remember_prefix = remember_prefix.filter(|_| session_id.is_some());
 
         let policy = self.approval_manager.policy();
         let req = TypedRequest {
@@ -10236,6 +10693,7 @@ impl FreecoKernel {
             requested_at: chrono::Utc::now(),
             timeout_secs: policy.timeout_secs,
             remember_prefix: remember_prefix.map(str::to_string),
+            session_id: session_id.map(str::to_string),
         };
 
         let decision = self.approval_manager.request_approval(req).await;
@@ -10245,6 +10703,11 @@ impl FreecoKernel {
 
 #[async_trait]
 impl KernelHandle for FreecoKernel {
+    /// This kernel's emergency-stop latch, for the agent loop and tools.
+    fn emergency_stop(&self) -> Option<Arc<freeco_kernel_runtime::estop::EmergencyStop>> {
+        Some(Arc::clone(&self.estop))
+    }
+
     /// Build the gateway lazily, once, over the same database as everything
     /// else. Tokens have to outlive a restart: a mapping held only in memory
     /// makes every conversation masked before the restart unreadable after it.
@@ -10744,9 +11207,15 @@ impl KernelHandle for FreecoKernel {
     }
 
     fn kill_agent(&self, agent_id: &str) -> Result<(), String> {
-        let id: AgentId = agent_id
-            .parse()
-            .map_err(|_| "Invalid agent ID".to_string())?;
+        // Accept UUID or human-readable name, as sleep and activate do.
+        let id: AgentId = match agent_id.parse() {
+            Ok(id) => id,
+            Err(_) => self
+                .registry
+                .find_by_name(agent_id)
+                .map(|e| e.id)
+                .ok_or_else(|| format!("Agent not found: {agent_id}"))?,
+        };
         FreecoKernel::kill_agent(self, id).map_err(|e| format!("Kill failed: {e}"))
     }
 
@@ -11606,20 +12075,27 @@ impl KernelHandle for FreecoKernel {
         action_summary: &str,
         purpose: Option<&str>,
     ) -> Result<bool, String> {
-        // No prefix: a request made this way can never be remembered.
-        self.request_approval_rememberable(agent_id, tool_name, action_summary, purpose, None)
+        // No prefix or session: a request made this way can never be
+        // remembered.
+        self.request_approval_rememberable(agent_id, None, tool_name, action_summary, purpose, None)
             .await
     }
 
-    fn has_permission_grant(&self, agent_id: &str, tool_name: &str, command_prefix: &str) -> bool {
-        self.memory
-            .grants()
-            .has(agent_id, tool_name, command_prefix)
+    fn has_permission_grant(
+        &self,
+        agent_id: &str,
+        session_id: &str,
+        tool_name: &str,
+        command_prefix: &str,
+    ) -> bool {
+        self.approval_manager
+            .has_session_grant(agent_id, session_id, tool_name, command_prefix)
     }
 
     async fn request_approval_rememberable(
         &self,
         agent_id: &str,
+        session_id: Option<&str>,
         tool_name: &str,
         action_summary: &str,
         purpose: Option<&str>,
@@ -11644,6 +12120,7 @@ impl KernelHandle for FreecoKernel {
             purpose,
             remember_prefix,
             None,
+            session_id,
         )
         .await
     }
@@ -11692,6 +12169,7 @@ impl KernelHandle for FreecoKernel {
             purpose,
             None,
             Some(reason),
+            None,
         )
         .await
     }
@@ -12382,6 +12860,11 @@ mod protected_agent_tests {
         ] {
             assert!(is_protected_agent(name), "{name} must not be deletable");
         }
+    }
+
+    #[test]
+    fn the_main_assistant_name_is_protected() {
+        assert!(is_protected_agent(super::MAIN_ASSISTANT_NAME));
     }
 
     #[test]
@@ -13231,6 +13714,109 @@ images = ["ghcr.io/freecodao/*"]
         FreecoKernel::boot_with_config(config).expect("kernel boots")
     }
 
+    /// A fresh installation starts exactly one agent: the main assistant,
+    /// under its fixed id, holding the CEO role and the tools it needs to run
+    /// subagents, the task board and run schedules.
+    #[test]
+    fn a_fresh_install_starts_only_the_main_assistant() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kernel = boot_test_kernel(&tmp, "freeco-kernel-fresh-main");
+        let agents = kernel.registry.list();
+        assert_eq!(
+            agents.len(),
+            1,
+            "{:?}",
+            agents.iter().map(|e| &e.name).collect::<Vec<_>>()
+        );
+        let main = &agents[0];
+        assert_eq!(main.name, MAIN_ASSISTANT_NAME);
+        assert_eq!(main.id, AgentId::from_string(MAIN_ASSISTANT_ID));
+        assert!(freeco_kernel_runtime::tool_policy::holds_ceo_role(
+            &main.tags
+        ));
+        assert!(is_protected_entry(main));
+
+        let tools: Vec<String> = kernel
+            .available_tools(main.id)
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        for tool in [
+            "agent_spawn",
+            "agent_list",
+            "agent_send",
+            "agent_delegate",
+            "agent_sleep",
+            "agent_activate",
+            "agent_kill",
+            "agent_find",
+            "task_post",
+            "task_list",
+            "task_claim",
+            "task_complete",
+            "schedule_create",
+            "schedule_list",
+            "schedule_delete",
+            "cron_list",
+            "cron_cancel",
+            "system_audit",
+        ] {
+            assert!(
+                tools.iter().any(|t| t == tool),
+                "main assistant lacks {tool}"
+            );
+        }
+        for tool in ["shell_exec", "cron_create", "skill_install_github"] {
+            assert!(
+                !tools.iter().any(|t| t == tool),
+                "main assistant must not have {tool}"
+            );
+        }
+        kernel.shutdown();
+    }
+
+    /// The embedded manifest parses on its own, can spawn subagents, and
+    /// has no host shell.
+    #[test]
+    fn the_main_assistant_manifest_is_valid() {
+        let manifest: AgentManifest =
+            toml::from_str(MAIN_ASSISTANT_MANIFEST).expect("main assistant manifest parses");
+        assert_eq!(manifest.name, MAIN_ASSISTANT_NAME);
+        assert!(manifest.capabilities.agent_spawn);
+        assert!(manifest.capabilities.shell.is_empty());
+        assert!(is_protected_agent(&manifest.name));
+        assert_eq!(main_assistant_manifest().name, MAIN_ASSISTANT_NAME);
+    }
+
+    /// The protected assistant cannot be killed through the kernel, so no
+    /// caller (API, CLI, TUI, the agent_kill tool) can delete it. A worker
+    /// copy of it is not protected and can be removed.
+    #[test]
+    fn the_main_assistant_cannot_be_killed_but_its_workers_can() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kernel = boot_test_kernel(&tmp, "freeco-kernel-protected-kill");
+        let main = AgentId::from_string(MAIN_ASSISTANT_ID);
+        let err = kernel.kill_agent(main).unwrap_err().to_string();
+        assert!(err.contains("Pause it instead"), "{err}");
+        assert!(kernel.registry.get(main).is_some(), "still there");
+
+        // The tool path refuses it too, by id and by name.
+        use freeco_kernel_runtime::kernel_handle::KernelHandle;
+        assert!(KernelHandle::kill_agent(&kernel, &main.to_string()).is_err());
+        assert!(KernelHandle::kill_agent(&kernel, MAIN_ASSISTANT_NAME).is_err());
+
+        let worker = kernel.worker_for(main).unwrap().unwrap();
+        let entry = kernel.registry.get(worker).unwrap();
+        assert!(entry.name.starts_with(MAIN_ASSISTANT_NAME));
+        assert!(!is_protected_entry(&entry), "a worker copy is removable");
+        kernel.kill_agent(worker).expect("worker copy is removed");
+        assert!(kernel.registry.get(worker).is_none());
+
+        // Pausing the protected assistant always works.
+        kernel.pause_agent(main).expect("pause works");
+        kernel.shutdown();
+    }
+
     #[test]
     fn a_worker_does_not_inherit_its_parents_heartbeat() {
         let tmp = tempfile::tempdir().unwrap();
@@ -13716,8 +14302,11 @@ images = ["ghcr.io/freecodao/*"]
             assert!(ceo_tools.iter().any(|t| t == tool), "CEO lacks {tool}");
         }
         assert!(ceo_tools.iter().any(|t| t == "web_fetch"), "keeps its own");
-        assert!(!ceo_tools.iter().any(|t| t == "agent_kill"));
+        // It runs the other agents: it can remove them too. The kernel
+        // still refuses the protected assistant and the caller itself.
+        assert!(ceo_tools.iter().any(|t| t == "agent_kill"));
         assert!(!ceo_tools.iter().any(|t| t == "shell_exec"));
+        assert!(!ceo_tools.iter().any(|t| t == "cron_create"));
         let mut unique = ceo_tools.clone();
         unique.sort();
         unique.dedup();
@@ -15030,15 +15619,20 @@ system_prompt = "You are a test agent."
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn always_allow_stores_a_grant_and_revoke_removes_it() {
+    async fn allow_for_this_conversation_covers_that_conversation_only() {
         let tmp = tempfile::tempdir().unwrap();
         let kernel = Arc::new(boot_test_kernel(&tmp, "freeco-kernel-grant-test"));
+        let session = SessionId::new();
+        let sid = session.0.to_string();
 
-        // "Always allow" on a call that can be remembered stores a grant.
+        // "Allow for this conversation" on a call that can be remembered
+        // stores an allowance for this agent and conversation.
         let k = Arc::clone(&kernel);
+        let s1 = sid.clone();
         let waiting = tokio::spawn(async move {
             k.request_approval_rememberable(
                 "agent-1",
+                Some(&s1),
                 "shell_exec",
                 "shell_exec: git log",
                 None,
@@ -15047,18 +15641,26 @@ system_prompt = "You are a test agent."
             .await
         });
         let id = first_pending_approval(&kernel).await;
+        assert!(kernel.approval_manager.list_pending()[0].rememberable());
         let (_, grant) = kernel.approve_pending(id, true, "owner").unwrap();
-        let grant = grant.expect("remember stores a grant");
+        let grant = grant.expect("remember stores an allowance");
         assert_eq!(waiting.await.unwrap(), Ok(true));
         assert_eq!(grant.command_prefix, "git log");
-        assert!(kernel.has_permission_grant("agent-1", "shell_exec", "git log"));
-        assert!(!kernel.has_permission_grant("agent-1", "shell_exec", "git push"));
+        assert_eq!(grant.session_id, sid);
+        assert!(kernel.has_permission_grant("agent-1", &sid, "shell_exec", "git log"));
+        assert!(!kernel.has_permission_grant("agent-1", &sid, "shell_exec", "git push"));
+        assert!(
+            !kernel.has_permission_grant("agent-1", "another-session", "shell_exec", "git log"),
+            "never global: another conversation is asked again"
+        );
 
         // A call on the deny list carries no prefix: approved once, never stored.
         let k = Arc::clone(&kernel);
+        let s1 = sid.clone();
         let waiting = tokio::spawn(async move {
             k.request_approval_rememberable(
                 "agent-1",
+                Some(&s1),
                 "shell_exec",
                 "shell_exec: rm -rf build",
                 None,
@@ -15070,12 +15672,76 @@ system_prompt = "You are a test agent."
         let (_, none) = kernel.approve_pending(id, true, "owner").unwrap();
         assert!(none.is_none());
         assert_eq!(waiting.await.unwrap(), Ok(true));
-        assert_eq!(kernel.memory.grants().list().unwrap().len(), 1);
+
+        // A call with no conversation is approved once, never stored.
+        let k = Arc::clone(&kernel);
+        let waiting = tokio::spawn(async move {
+            k.request_approval_rememberable(
+                "agent-1",
+                None,
+                "shell_exec",
+                "shell_exec: git status",
+                None,
+                Some("git status"),
+            )
+            .await
+        });
+        let id = first_pending_approval(&kernel).await;
+        assert_eq!(
+            kernel.approval_manager.list_pending()[0].remember_prefix,
+            None
+        );
+        let (_, none) = kernel.approve_pending(id, true, "owner").unwrap();
+        assert!(none.is_none());
+        assert_eq!(waiting.await.unwrap(), Ok(true));
+        assert_eq!(kernel.list_allowances().len(), 1);
 
         // Revoking it means the next call asks again.
-        assert!(kernel.memory.grants().revoke(&grant.id).unwrap());
-        assert!(!kernel.has_permission_grant("agent-1", "shell_exec", "git log"));
+        assert!(kernel.revoke_allowance(grant.id, "owner").is_some());
+        assert!(!kernel.has_permission_grant("agent-1", &sid, "shell_exec", "git log"));
+        assert!(kernel.list_allowances().is_empty());
 
+        // Ending the conversation clears what was allowed in it, and only that.
+        kernel
+            .approval_manager
+            .grant_session("agent-1", &sid, "shell_exec", "git log", None);
+        kernel
+            .approval_manager
+            .grant_session("agent-1", "other", "shell_exec", "git log", None);
+        kernel.mark_conversation_ended(session);
+        assert!(!kernel.has_permission_grant("agent-1", &sid, "shell_exec", "git log"));
+        assert!(kernel.has_permission_grant("agent-1", "other", "shell_exec", "git log"));
+
+        // Bulk revoke by agent clears the rest.
+        assert_eq!(
+            kernel
+                .revoke_allowances(Some("agent-1"), None, "owner")
+                .len(),
+            1
+        );
+        assert!(kernel.list_allowances().is_empty());
+
+        kernel.shutdown();
+    }
+
+    /// Stopping an agent withdraws every allowance it held.
+    #[test]
+    fn killing_an_agent_clears_its_allowances() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kernel = boot_test_kernel(&tmp, "freeco-kernel-grant-kill");
+        let agent = kernel
+            .spawn_agent(test_manifest("grantee", "holds an allowance", vec![]))
+            .expect("agent spawns");
+        let aid = agent.to_string();
+        kernel
+            .approval_manager
+            .grant_session(&aid, "s1", "shell_exec", "git log", None);
+        kernel
+            .approval_manager
+            .grant_session("someone-else", "s2", "shell_exec", "git log", None);
+        kernel.kill_agent(agent).unwrap();
+        assert!(!kernel.has_permission_grant(&aid, "s1", "shell_exec", "git log"));
+        assert_eq!(kernel.list_allowances().len(), 1);
         kernel.shutdown();
     }
 
@@ -15093,7 +15759,14 @@ system_prompt = "You are a test agent."
 
         // An ordinary tool is still auto-approved for a hand.
         let read = kernel
-            .request_approval_rememberable(&agent, "file_read", "file_read: a.txt", None, None)
+            .request_approval_rememberable(
+                &agent,
+                None,
+                "file_read",
+                "file_read: a.txt",
+                None,
+                None,
+            )
             .await;
         assert_eq!(read, Ok(true));
         assert!(kernel.approval_manager.list_pending().is_empty());
@@ -15102,8 +15775,15 @@ system_prompt = "You are a test agent."
         let k = Arc::clone(&kernel);
         let a = agent.clone();
         let waiting = tokio::spawn(async move {
-            k.request_approval_rememberable(&a, "channel_send", "channel_send: hi", None, None)
-                .await
+            k.request_approval_rememberable(
+                &a,
+                None,
+                "channel_send",
+                "channel_send: hi",
+                None,
+                None,
+            )
+            .await
         });
         let id = first_pending_approval(&kernel).await;
         let pending = kernel.approval_manager.list_pending();
@@ -15161,7 +15841,7 @@ system_prompt = "You are a test agent."
         assert_eq!(kernel.ask_first_reason(&plain, "shell_exec", &live), None);
 
         // The question reaches the owner although the caller is a hand,
-        // with the rule's reason on the card and no "Always allow".
+        // with the rule's reason on the card and no "Allow for this conversation".
         let k = Arc::clone(&kernel);
         let a = agent.clone();
         let r = reason.clone();
@@ -15273,5 +15953,97 @@ system_prompt = "You are a test agent."
         drop(registry);
 
         kernel.shutdown();
+    }
+
+    // -----------------------------------------------------------------------
+    // Emergency stop
+    // -----------------------------------------------------------------------
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn emergency_stop_refuses_every_entry_point_and_survives_restart() {
+        use freeco_types::scheduler::{CronAction, CronDelivery, CronJob, CronJobId, CronSchedule};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let kernel = Arc::new(boot_test_kernel(&tmp, "freeco-kernel-estop-test"));
+        kernel.set_self_handle();
+        let agent = register_test_agent(&kernel, "estop-agent");
+        kernel
+            .register_trigger(agent, TriggerPattern::All, "{{event}}".to_string(), 0)
+            .unwrap();
+
+        let report = kernel
+            .engage_emergency_stop("test", "owner pressed STOP")
+            .await;
+        assert!(report.engaged);
+        assert!(report.persisted, "estop.json must be written");
+        assert!(kernel.config.home_dir.join("estop.json").exists());
+
+        // The agent is held Suspended.
+        assert_eq!(
+            kernel.registry.get(agent).unwrap().state,
+            AgentState::Suspended
+        );
+
+        // Non-streaming and streaming runs are refused before they start.
+        let err = kernel.send_message(agent, "hello").await.unwrap_err();
+        assert!(matches!(err, KernelError::Freeco(FreecoError::Halted)));
+        assert!(kernel
+            .send_message_streaming(agent, "hello", None, None, None, None)
+            .is_err());
+
+        // One-shot completions, waking an agent, cron and triggers too.
+        assert!(kernel.complete_once("system", "user", 5).await.is_err());
+        assert!(kernel.activate_agent(agent).is_err());
+        let job = CronJob {
+            id: CronJobId::new(),
+            agent_id: agent,
+            name: "estop-job".to_string(),
+            enabled: true,
+            schedule: CronSchedule::Every { every_secs: 60 },
+            action: CronAction::SystemEvent {
+                text: "tick".to_string(),
+            },
+            delivery: CronDelivery::None,
+            delivery_targets: Vec::new(),
+            created_at: chrono::Utc::now(),
+            last_run: None,
+            next_run: None,
+        };
+        assert!(kernel.cron_run_job(&job).await.is_err());
+        let fired = kernel
+            .publish_event(Event::new(
+                agent,
+                EventTarget::Broadcast,
+                EventPayload::Custom(b"ping".to_vec()),
+            ))
+            .await;
+        assert!(fired.is_empty(), "no trigger fires while stopped");
+
+        // A restart comes back stopped.
+        let home = kernel.config.home_dir.clone();
+        let config = KernelConfig {
+            home_dir: home.clone(),
+            data_dir: home.join("data-restart"),
+            ..KernelConfig::default()
+        };
+        let again = Arc::new(FreecoKernel::boot_with_config(config).expect("kernel boots"));
+        again.set_self_handle();
+        assert!(again.estop.is_engaged());
+        assert!(again.send_message(agent, "hello").await.is_err());
+
+        // Release clears the marker and lets work through again.
+        assert!(again.release_emergency_stop("test").unwrap());
+        assert!(!again.estop.is_engaged());
+        assert!(!home.join("estop.json").exists());
+        // Releasing again is a no-op.
+        assert!(!again.release_emergency_stop("test").unwrap());
+
+        // The first kernel's latch is still engaged in memory; release it too.
+        assert!(kernel.release_emergency_stop("test").is_ok());
+        assert_eq!(
+            kernel.registry.get(agent).unwrap().state,
+            AgentState::Running,
+            "the agent the stop suspended runs again"
+        );
     }
 }

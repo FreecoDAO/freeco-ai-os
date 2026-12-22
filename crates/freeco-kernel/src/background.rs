@@ -193,6 +193,27 @@ impl BackgroundExecutor {
         }
     }
 
+    /// Stop every background loop (emergency stop). Returns how many ran.
+    pub fn stop_all(&self) -> usize {
+        let ids: Vec<AgentId> = self.tasks.iter().map(|e| *e.key()).collect();
+        let mut stopped = 0;
+        for id in ids {
+            if let Some((_, handle)) = self.tasks.remove(&id) {
+                handle.abort();
+                stopped += 1;
+            }
+        }
+        if stopped > 0 {
+            info!(stopped, "All background loops stopped");
+        }
+        stopped
+    }
+
+    /// Whether a background loop is running for the agent.
+    pub fn is_running(&self, agent_id: AgentId) -> bool {
+        self.tasks.contains_key(&agent_id)
+    }
+
     /// Number of actively running background loops.
     pub fn active_count(&self) -> usize {
         self.tasks.len()
@@ -452,6 +473,25 @@ mod tests {
             },
             |_id, _msg| tokio::spawn(async {}),
         );
+        assert_eq!(executor.active_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn stop_all_stops_every_loop() {
+        let (_tx, rx) = watch::channel(false);
+        let executor = BackgroundExecutor::new(rx);
+        for name in ["a", "b"] {
+            executor.start_agent(
+                AgentId::new(),
+                name,
+                &ScheduleMode::Continuous {
+                    check_interval_secs: 3600,
+                },
+                |_, _| tokio::spawn(async {}),
+            );
+        }
+        assert_eq!(executor.active_count(), 2);
+        assert_eq!(executor.stop_all(), 2);
         assert_eq!(executor.active_count(), 0);
     }
 }

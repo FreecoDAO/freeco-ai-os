@@ -620,6 +620,17 @@ pub async fn run_agent_loop(
 ) -> FreecoResult<AgentLoopResult> {
     info!(agent = %manifest.name, "Starting agent loop");
 
+    // Emergency stop: nothing starts while it is engaged, and every model
+    // call of this run is cancelled the moment it is engaged.
+    let estop = crate::estop::latch_for(kernel.as_ref());
+    if let Some(latch) = &estop {
+        latch.check()?;
+    }
+    let driver: Arc<dyn LlmDriver> = match &estop {
+        Some(latch) => crate::drivers::latched::LatchedDriver::wrap(driver, Arc::clone(latch)),
+        None => driver,
+    };
+
     // Extract hand-allowed env vars from manifest metadata (set by kernel for hand settings)
     let hand_allowed_env: Vec<String> = manifest
         .metadata
@@ -864,6 +875,9 @@ pub async fn run_agent_loop(
 
     for iteration in 0..max_iterations {
         debug!(iteration, "Agent loop iteration");
+        if let Some(latch) = &estop {
+            latch.check()?;
+        }
 
         // Per-turn budget: once it is used up, stop and ask instead of
         // running on. Checked between model calls, when every tool call in
@@ -1283,6 +1297,9 @@ pub async fn run_agent_loop(
                 let allowed_tool_names: Vec<String> =
                     available_tools.iter().map(|t| t.name.clone()).collect();
                 let caller_id_str = session.agent_id.to_string();
+                // Allowances ("Allow for this conversation") are scoped to
+                // this session, so the gate needs its id.
+                let caller_session_str = session.id.0.to_string();
 
                 // Execute each tool call with loop guard, timeout, and truncation
                 let mut tool_result_blocks = Vec::new();
@@ -1401,6 +1418,7 @@ pub async fn run_agent_loop(
                             kernel.as_ref(),
                             Some(&allowed_tool_names),
                             Some(&caller_id_str),
+                            Some(&caller_session_str),
                             effective_exec_policy,
                         ),
                         turn_budget.approval_park(),
@@ -1423,30 +1441,39 @@ pub async fn run_agent_loop(
                             break;
                         }
                     };
-                    let exec_fut = tool_runner::run_approved(
-                        &tool_call.id,
-                        tool_runner::execute_tool(
+                    // Emergency stop: a tool approved while stopped does not run,
+                    // and one running when the stop is engaged is dropped.
+                    if let Some(latch) = &estop {
+                        latch.check()?;
+                    }
+                    let exec_fut = unless_halted(
+                        estop.as_deref(),
+                        tool_runner::run_approved(
                             &tool_call.id,
-                            &tool_call.name,
-                            &tool_call.input,
-                            kernel.as_ref(),
-                            Some(&allowed_tool_names),
-                            Some(&caller_id_str),
-                            skill_registry,
-                            mcp_connections,
-                            web_ctx,
-                            browser_ctx,
-                            if hand_allowed_env.is_empty() {
-                                None
-                            } else {
-                                Some(&hand_allowed_env)
-                            },
-                            workspace_root,
-                            media_engine,
-                            effective_exec_policy,
-                            tts_engine,
-                            docker_config,
-                            process_manager,
+                            tool_runner::execute_tool(
+                                &tool_call.id,
+                                &tool_call.name,
+                                &tool_call.input,
+                                kernel.as_ref(),
+                                Some(&allowed_tool_names),
+                                Some(&caller_id_str),
+                                Some(&caller_session_str),
+                                skill_registry,
+                                mcp_connections,
+                                web_ctx,
+                                browser_ctx,
+                                if hand_allowed_env.is_empty() {
+                                    None
+                                } else {
+                                    Some(&hand_allowed_env)
+                                },
+                                workspace_root,
+                                media_engine,
+                                effective_exec_policy,
+                                tts_engine,
+                                docker_config,
+                                process_manager,
+                            ),
                         ),
                     );
                     let result = match (refused, timeout_opt) {
@@ -1454,7 +1481,7 @@ pub async fn run_agent_loop(
                         (None, Some(timeout)) => {
                             let timeout_secs = timeout.as_secs();
                             match tokio::time::timeout(timeout, exec_fut).await {
-                                Ok(result) => result,
+                                Ok(result) => result?,
                                 Err(_) => {
                                     warn!(tool = %tool_call.name, "Tool execution timed out after {}s", timeout_secs);
                                     freeco_types::tool::ToolResult {
@@ -1465,7 +1492,7 @@ pub async fn run_agent_loop(
                                 }
                             }
                         }
-                        (None, None) => exec_fut.await,
+                        (None, None) => exec_fut.await?,
                     };
 
                     // Fire AfterToolCall hook
@@ -1899,6 +1926,18 @@ pub fn should_try_fallback(category: llm_errors::LlmErrorCategory) -> bool {
     )
 }
 
+/// Run `fut` unless the emergency stop is or becomes engaged; with no latch
+/// it simply runs.
+async fn unless_halted<F: std::future::Future>(
+    latch: Option<&crate::estop::EmergencyStop>,
+    fut: F,
+) -> FreecoResult<F::Output> {
+    match latch {
+        Some(latch) => latch.guard(fut).await,
+        None => Ok(fut.await),
+    }
+}
+
 /// Call an LLM driver with automatic retry on rate-limit and overload errors.
 ///
 /// Uses the `llm_errors` classifier for smart error handling and the
@@ -1946,6 +1985,8 @@ async fn call_with_retry(
                 }
                 return Ok(response);
             }
+            // The emergency stop: not an error to retry or fall back from.
+            Err(LlmError::Halted) => return Err(FreecoError::Halted),
             Err(LlmError::RateLimited { retry_after_ms }) => {
                 if attempt == MAX_RETRIES {
                     if let (Some(provider), Some(cooldown)) = (provider, cooldown) {
@@ -2152,6 +2193,8 @@ async fn stream_with_retry(
                 }
                 return Ok(response);
             }
+            // The emergency stop: not an error to retry or fall back from.
+            Err(LlmError::Halted) => return Err(FreecoError::Halted),
             Err(LlmError::RateLimited { retry_after_ms }) => {
                 if attempt == MAX_RETRIES {
                     if let (Some(provider), Some(cooldown)) = (provider, cooldown) {
@@ -2335,6 +2378,17 @@ pub async fn run_agent_loop_streaming(
     user_content_blocks: Option<Vec<ContentBlock>>,
 ) -> FreecoResult<AgentLoopResult> {
     info!(agent = %manifest.name, "Starting streaming agent loop");
+
+    // Emergency stop: nothing starts while it is engaged, and every model
+    // call of this run is cancelled the moment it is engaged.
+    let estop = crate::estop::latch_for(kernel.as_ref());
+    if let Some(latch) = &estop {
+        latch.check()?;
+    }
+    let driver: Arc<dyn LlmDriver> = match &estop {
+        Some(latch) => crate::drivers::latched::LatchedDriver::wrap(driver, Arc::clone(latch)),
+        None => driver,
+    };
 
     // Extract hand-allowed env vars from manifest metadata (set by kernel for hand settings)
     let hand_allowed_env: Vec<String> = manifest
@@ -2556,6 +2610,9 @@ pub async fn run_agent_loop_streaming(
 
     for iteration in 0..max_iterations {
         debug!(iteration, "Streaming agent loop iteration");
+        if let Some(latch) = &estop {
+            latch.check()?;
+        }
 
         // Per-turn budget: once it is used up, stop and ask instead of
         // running on. Checked between model calls, when every tool call in
@@ -2963,6 +3020,9 @@ pub async fn run_agent_loop_streaming(
                 let allowed_tool_names: Vec<String> =
                     available_tools.iter().map(|t| t.name.clone()).collect();
                 let caller_id_str = session.agent_id.to_string();
+                // Allowances ("Allow for this conversation") are scoped to
+                // this session, so the gate needs its id.
+                let caller_session_str = session.id.0.to_string();
 
                 // Execute each tool call with loop guard, timeout, and truncation
                 let mut tool_result_blocks = Vec::new();
@@ -3080,6 +3140,7 @@ pub async fn run_agent_loop_streaming(
                             kernel.as_ref(),
                             Some(&allowed_tool_names),
                             Some(&caller_id_str),
+                            Some(&caller_session_str),
                             effective_exec_policy,
                         ),
                         turn_budget.approval_park(),
@@ -3102,30 +3163,39 @@ pub async fn run_agent_loop_streaming(
                             break;
                         }
                     };
-                    let exec_fut = tool_runner::run_approved(
-                        &tool_call.id,
-                        tool_runner::execute_tool(
+                    // Emergency stop: a tool approved while stopped does not run,
+                    // and one running when the stop is engaged is dropped.
+                    if let Some(latch) = &estop {
+                        latch.check()?;
+                    }
+                    let exec_fut = unless_halted(
+                        estop.as_deref(),
+                        tool_runner::run_approved(
                             &tool_call.id,
-                            &tool_call.name,
-                            &tool_call.input,
-                            kernel.as_ref(),
-                            Some(&allowed_tool_names),
-                            Some(&caller_id_str),
-                            skill_registry,
-                            mcp_connections,
-                            web_ctx,
-                            browser_ctx,
-                            if hand_allowed_env.is_empty() {
-                                None
-                            } else {
-                                Some(&hand_allowed_env)
-                            },
-                            workspace_root,
-                            media_engine,
-                            effective_exec_policy,
-                            tts_engine,
-                            docker_config,
-                            process_manager,
+                            tool_runner::execute_tool(
+                                &tool_call.id,
+                                &tool_call.name,
+                                &tool_call.input,
+                                kernel.as_ref(),
+                                Some(&allowed_tool_names),
+                                Some(&caller_id_str),
+                                Some(&caller_session_str),
+                                skill_registry,
+                                mcp_connections,
+                                web_ctx,
+                                browser_ctx,
+                                if hand_allowed_env.is_empty() {
+                                    None
+                                } else {
+                                    Some(&hand_allowed_env)
+                                },
+                                workspace_root,
+                                media_engine,
+                                effective_exec_policy,
+                                tts_engine,
+                                docker_config,
+                                process_manager,
+                            ),
                         ),
                     );
                     let result = match (refused, timeout_opt) {
@@ -3133,7 +3203,7 @@ pub async fn run_agent_loop_streaming(
                         (None, Some(timeout)) => {
                             let timeout_secs = timeout.as_secs();
                             match tokio::time::timeout(timeout, exec_fut).await {
-                                Ok(result) => result,
+                                Ok(result) => result?,
                                 Err(_) => {
                                     warn!(tool = %tool_call.name, "Tool execution timed out after {}s (streaming)", timeout_secs);
                                     freeco_types::tool::ToolResult {
@@ -3144,7 +3214,7 @@ pub async fn run_agent_loop_streaming(
                                 }
                             }
                         }
-                        (None, None) => exec_fut.await,
+                        (None, None) => exec_fut.await?,
                     };
 
                     // Fire AfterToolCall hook

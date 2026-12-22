@@ -8,8 +8,11 @@
 //!    They are never auto-allowed and never remembered, whatever grants exist.
 //! 2. **Read-only commands.** `shell_exec` of a plain read-only command
 //!    (`ls`, `cat`, `grep`...) runs without asking.
-//! 3. **Grants.** The owner clicked "Always allow" on an earlier call with
-//!    the same agent, tool and command prefix ([`remember_prefix`]).
+//! 3. **Allowances.** The owner clicked "Allow for this conversation" on an
+//!    earlier call with the same agent, conversation (session), tool and
+//!    command prefix ([`remember_prefix`]). Allowances live in memory only,
+//!    expire after a fixed time, end with the conversation, and can be
+//!    revoked at any time. Nothing is ever allowed globally.
 //!
 //! Commands are read the way `shell_exec` runs them in allowlist mode:
 //! split with `shlex`, no shell in between.
@@ -28,7 +31,7 @@ const READ_ONLY_BINS: &[&str] = &[
 // repository's own config, and that config can run programs
 // (`core.fsmonitor` on status, `diff.external` and textconv on diff and log).
 // An agent that can write files can write that config, so these still ask
-// once. "Always allow" can remember them.
+// once. "Allow for this conversation" can remember them.
 
 /// `find` flags that run a program, delete or write files.
 const FIND_ACTION_FLAGS: &[&str] = &[
@@ -290,9 +293,10 @@ pub fn is_read_only(tool_name: &str, input: &Value) -> bool {
 
 /// Tools whose effect cannot be undone: a message sent, a mail sent, a file
 /// deleted, a push, an agent killed. Each call can still be approved, but
-/// "Always allow" is never offered or stored for them, so the owner sees
-/// every one first. Without this, one "Always allow" on `channel_send` would
-/// let the agent message anyone with anything from then on.
+/// "Allow for this conversation" is never offered or stored for them, so the
+/// owner sees every one first. Without this, one allowance on `channel_send`
+/// would let the agent message anyone with anything for the rest of the
+/// conversation.
 pub const NEVER_REMEMBER_TOOLS: &[&str] = &[
     "channel_send",
     "email_send",
@@ -301,14 +305,14 @@ pub const NEVER_REMEMBER_TOOLS: &[&str] = &[
     "agent_kill",
 ];
 
-/// What "Always allow" stores for this call, or `None` when it may never be
-/// remembered.
+/// What "Allow for this conversation" stores for this call, or `None` when
+/// it may never be remembered.
 ///
 /// - Deny list and [`NEVER_REMEMBER_TOOLS`]: `None`.
 /// - Shell tools: the program name, plus its subcommand when the next word
 ///   is a plain word (`git log`, `cargo test`, `ls src`). A program with
 ///   subcommands and no plain subcommand (`git -C x log`) gives `None`.
-/// - Any other tool: `""`, the whole tool for this agent.
+/// - Any other tool: `""`, the whole tool for this agent in this conversation.
 pub fn remember_prefix(tool_name: &str, input: &Value) -> Option<String> {
     if is_denied(tool_name, input) || NEVER_REMEMBER_TOOLS.contains(&tool_name) {
         return None;

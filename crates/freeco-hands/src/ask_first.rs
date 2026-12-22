@@ -13,7 +13,7 @@
 //!
 //! The kernel checks every call of a hand agent against these rules, and a
 //! matching call waits for the owner whatever the approval policy, the shell
-//! policy or an earlier "Always allow" says.
+//! policy or an earlier "Allow for this conversation" says.
 //!
 //! Matching fails safe: a command that cannot be read reliably and mentions
 //! the host counts as a write to it.
