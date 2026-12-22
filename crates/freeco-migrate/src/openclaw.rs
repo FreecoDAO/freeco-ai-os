@@ -1394,7 +1394,7 @@ fn migrate_config_from_json(
     let toml_str = toml::to_string_pretty(&of_config)?;
 
     let config_content = format!(
-        "# Freeco Agent OS configuration\n\
+        "# FreEco.ai configuration\n\
          # Migrated from OpenClaw on {}\n\n\
          {toml_str}",
         chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC"),
@@ -2050,7 +2050,7 @@ fn convert_agent_from_json(
         .or_else(|| defaults.and_then(|d| d.identity.clone()))
         .unwrap_or_else(|| {
             format!(
-                "You are {display_name}, an AI agent running on the Freeco Agent OS. You are helpful, concise, and accurate."
+                "You are {display_name}, an AI agent running on FreEco.ai. You are helpful, concise, and accurate."
             )
         });
 
@@ -2627,7 +2627,7 @@ fn migrate_legacy_config(
     let toml_str = toml::to_string_pretty(&of_config)?;
 
     let config_content = format!(
-        "# Freeco Agent OS configuration\n\
+        "# FreEco.ai configuration\n\
          # Migrated from OpenClaw on {}\n\n\
          {toml_str}",
         chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC"),
@@ -3022,7 +3022,7 @@ fn convert_legacy_agent(
 
     let system_prompt = oc.system_prompt.unwrap_or_else(|| {
         format!(
-            "You are {}, an AI agent running on the Freeco Agent OS. {}",
+            "You are {}, an AI agent running on FreEco.ai. {}",
             oc.name,
             if oc.description.is_empty() {
                 "You are helpful, concise, and accurate.".to_string()

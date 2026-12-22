@@ -8,7 +8,7 @@
 const { Freeco } = require("../index");
 
 async function main() {
-  const client = new Freeco("http://localhost:3000");
+  const client = new Freeco("http://localhost:4200");
 
   // Check server health
   const health = await client.health();
@@ -20,14 +20,14 @@ async function main() {
 
   // Create a new agent from the "assistant" template
   const agent = await client.agents.create({ template: "assistant" });
-  console.log("Created agent:", agent.id);
+  console.log("Created agent:", agent.agent_id);
 
   // Send a message and get the full response
-  const reply = await client.agents.message(agent.id, "What can you help me with?");
+  const reply = await client.agents.message(agent.agent_id, "What can you help me with?");
   console.log("Reply:", reply);
 
   // Clean up
-  await client.agents.delete(agent.id);
+  await client.agents.delete(agent.agent_id);
   console.log("Agent deleted.");
 }
 

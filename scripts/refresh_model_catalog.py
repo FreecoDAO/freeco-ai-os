@@ -62,10 +62,8 @@ PROVIDERS = {
 def read_secrets() -> dict[str, str]:
     """Keys from the environment, falling back to the local secrets file."""
     out = dict(os.environ)
-    for home in (".freeco-ai", ".openfang"):
-        p = pathlib.Path.home() / home / "secrets.env"
-        if not p.exists():
-            continue
+    p = pathlib.Path.home() / ".freeco-ai" / "secrets.env"
+    if p.exists():
         for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
             m = re.match(r"\s*([A-Z_][A-Z0-9_]*)\s*=\s*(\S+)", line)
             if m and not out.get(m.group(1)):

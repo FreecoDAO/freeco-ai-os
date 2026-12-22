@@ -21,3 +21,8 @@ BUILD_LOG.md
 *.key
 Thumbs.db
 .DS_Store
+# Licence and notice files are copied into the runtime image.
+!LICENSE.md
+!LICENSE-MIT
+!LICENSE-APACHE
+!THIRD_PARTY_NOTICES.md

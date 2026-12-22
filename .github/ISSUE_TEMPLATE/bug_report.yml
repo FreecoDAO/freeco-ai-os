@@ -34,7 +34,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: Freeco Version
+      label: FreEco.ai Version
       description: Output of `freeco -V`
       placeholder: "0.3.23"
     validations:

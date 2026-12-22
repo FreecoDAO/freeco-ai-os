@@ -1,27 +1,27 @@
 """
-Freeco Python Client — REST API client for controlling Freeco remotely.
+FreEco.ai Python Client — REST API client for controlling FreEco.ai remotely.
 
 Usage:
 
-    from freeco_client import Freeco
+    from freeco_ai_client import Freeco
 
-    client = Freeco("http://localhost:3000")
+    client = Freeco("http://localhost:4200")
 
     # Create an agent
     agent = client.agents.create(template="assistant")
-    print(agent["id"])
+    print(agent["agent_id"])
 
     # Send a message
-    reply = client.agents.message(agent["id"], "Hello!")
+    reply = client.agents.message(agent["agent_id"], "Hello!")
     print(reply)
 
     # Stream a response
-    for event in client.agents.stream(agent["id"], "Tell me a joke"):
+    for event in client.agents.stream(agent["agent_id"], "Tell me a joke"):
         if event.get("type") == "text_delta":
             print(event["delta"], end="", flush=True)
 
 Note: This is the REST API *client* library.
-      For writing Python agents that run inside Freeco, see freeco_sdk.py instead.
+      For writing Python agents that run inside FreEco.ai, see freeco_ai_sdk.py instead.
 """
 
 import json
@@ -44,7 +44,7 @@ class _Resource:
 
 
 class Freeco:
-    """Freeco REST API client. Zero dependencies — uses only stdlib urllib."""
+    """FreEco.ai REST API client. Zero dependencies — uses only stdlib urllib."""
 
     def __init__(self, base_url: str, headers: Optional[Dict[str, str]] = None):
         self.base_url = base_url.rstrip("/")
@@ -145,6 +145,8 @@ class _AgentResource(_Resource):
         return self._c._request("GET", f"/api/agents/{agent_id}")
 
     def create(self, **kwargs):
+        """Spawn an agent. The reply names the new agent's id ``agent_id``
+        (``list()`` and ``get()`` call the same id ``id``)."""
         return self._c._request("POST", "/api/agents", kwargs)
 
     def delete(self, agent_id: str):

@@ -2,8 +2,9 @@
 name = "freeco-hands"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
-description = "Hands system for Freeco — curated autonomous capability packages"
+license-file.workspace = true
+publish.workspace = true
+description = "Hands system for FreEco.ai — curated autonomous capability packages"
 
 [dependencies]
 tokio = { workspace = true, features = ["process", "time", "macros"] }

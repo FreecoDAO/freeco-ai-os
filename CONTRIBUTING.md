@@ -6,7 +6,7 @@ Before submitting a contribution, review
 [CONTRIBUTOR_IP_POLICY.md](CONTRIBUTOR_IP_POLICY.md). Future external
 contributions require a counsel-approved contributor agreement before they can
 be accepted. This requirement does not alter rights in existing contributions
-or upstream Freeco material.
+or upstream third-party material (see THIRD_PARTY_NOTICES.md).
 
 ## Table of Contents
 
@@ -136,7 +136,7 @@ cargo run -- doctor
 
 ## Architecture Overview
 
-Freeco is organized as a Cargo workspace with 14 crates:
+FreEco.ai is organized as a Cargo workspace with 14 crates:
 
 | Crate | Role |
 |-------|------|
@@ -148,10 +148,10 @@ Freeco is organized as a Cargo workspace with 14 crates:
 | `freeco-kernel` | Assembles all subsystems: workflow engine, RBAC auth, heartbeat monitor, cron scheduler, config hot-reload |
 | `freeco-api` | REST/WS/SSE API (Axum 0.8), 76 endpoints, 14-page SPA dashboard, OpenAI-compatible `/v1/chat/completions` |
 | `freeco-channels` | 40 channel adapters (Telegram, Discord, Slack, WhatsApp, and 36 more), formatter, rate limiter |
-| `freeco-wire` | OFP (Freeco Protocol): TCP P2P networking with HMAC-SHA256 mutual authentication |
+| `freeco-wire` | OFP wire protocol: TCP P2P networking with HMAC-SHA256 mutual authentication |
 | `freeco-cli` | Clap CLI with daemon auto-detect (HTTP mode vs. in-process fallback), MCP server |
 | `freeco-migrate` | Migration engine for importing from OpenClaw (and future frameworks) |
-| `freeco-skills` | Skill system: 60 bundled skills, FangHub marketplace, OpenClaw compatibility, prompt injection scanning |
+| `freeco-skills` | Skill system: 60 bundled skills, FreEco.ai Marketplace, OpenClaw compatibility, prompt injection scanning |
 | `freeco-desktop` | Tauri 2.0 native desktop app (WebView + system tray + single-instance + notifications) |
 | `xtask` | Build automation tasks |
 

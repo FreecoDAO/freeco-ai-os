@@ -75,7 +75,7 @@ impl ProductResearcher {
 // ── Prompt engineering ────────────────────────────────────────────────────────
 
 const SYSTEM_PROMPT: &str = "\
-You are the Freeco.AI Shopping Concierge for Swiss sustainable living. \
+You are the FreEco.ai Shopping Concierge for Swiss sustainable living. \
 Given product search results and nutrition data, produce a concise recommendation \
 in exactly three tiers using this pipe-delimited format (one line each):
 

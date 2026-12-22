@@ -7,6 +7,6 @@
     "name": "FreecoDAO"
   },
   "repository": "https://github.com/FreecoDAO/freeco-ai-os",
-  "license": "Apache-2.0 OR MIT",
+  "license": "SEE LICENSE IN LICENSE.md",
   "keywords": ["freeco", "agents", "mcp", "task-board", "sandbox"]
 }

@@ -42,7 +42,7 @@ identity documents, license keys, or signed agreements in this repository.
 1. Inventory each shipped file, binary, dependency, contributor, and source
    provenance.
 2. Preserve the associated notices and licenses, including
-   `LICENSE-APACHE` and `LICENSE-MIT`.
+   `LICENSE.md`, `LICENSE-APACHE` and `LICENSE-MIT`.
 3. Identify only the Free Eco-owned deliverables that the commercial agreement
    covers; do not characterize inherited or third-party material as exclusive.
 4. Record the repository, release, package, and externally hosted download

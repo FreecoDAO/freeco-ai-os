@@ -1,7 +1,7 @@
 {
-  "name": "FreEco.ai Agent OS",
+  "name": "FreEco.ai Ethical AI Agentic OS",
   "short_name": "FreEco.ai",
-  "description": "Open-source Agent Operating System",
+  "description": "Ethical source Agent Operating System",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#FFFFFF",

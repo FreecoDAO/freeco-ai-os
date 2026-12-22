@@ -1473,8 +1473,8 @@ mod tests {
             .append_canonical(
                 agent_id,
                 &[
-                    Message::user("My name is Jaber"),
-                    Message::assistant("Nice to meet you, Jaber!"),
+                    Message::user("My name is Alice"),
+                    Message::assistant("Nice to meet you, Alice!"),
                 ],
                 None,
             )
@@ -1482,9 +1482,9 @@ mod tests {
 
         // Channel 2: different channel queries same agent
         let (summary, recent) = store.canonical_context(agent_id, None).unwrap();
-        // The agent should have context about "Jaber" from the previous channel
+        // The agent should have context about "Alice" from the previous channel
         let all_text: String = recent.iter().map(|m| m.content.text_content()).collect();
-        assert!(all_text.contains("Jaber"));
+        assert!(all_text.contains("Alice"));
         assert!(summary.is_none()); // Only 2 messages, no compaction
     }
 

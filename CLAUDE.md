@@ -1,7 +1,7 @@
 # FreEco.ai — Agent Instructions
 
 ## Project Overview
-FreEco.ai is an open-source Agent Operating System written in Rust (19 crates).
+FreEco.ai Ethical AI Agentic OS is an ethical-source agent operating system written in Rust (19 crates), licensed under the FreEco Ethical Licence 1.0 (LICENSE.md).
 - Config: `~/.freeco-ai/config.toml`
 - Default API: `http://127.0.0.1:4200`
 - CLI binary: `target/release/freeco-ai.exe` (or `target/debug/freeco-ai.exe`)

@@ -247,11 +247,11 @@ Visit: `https://github.com/FreecoDAO/freeco-ai-os/releases/latest/download/lates
 
 ### Docker Image
 ```bash
-docker pull ghcr.io/freecoda/freeco-ai:latest
-docker pull ghcr.io/freecoda/freeco-ai:0.1.0
+docker pull ghcr.io/freecodao/freeco-ai-os:latest
+docker pull ghcr.io/freecodao/freeco-ai-os:0.1.0
 
 # Verify both architectures
-docker run --rm ghcr.io/freecoda/freeco-ai:latest --version
+docker run --rm ghcr.io/freecodao/freeco-ai-os:latest --version
 ```
 
 ### Desktop App Auto-Update (test with v0.1.1)
