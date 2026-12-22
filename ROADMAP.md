@@ -1,6 +1,6 @@
 # FreEco.ai Roadmap & verified status
 
-_Last verified: **2026-12-10** against this repository's `v1.0.1` tag, the
+_Last verified: **2026-12-22** against this repository's `v1.0.2` tag, the
 running daemon on this machine, and the live OpenRouter model list._
 
 Every claim below was checked against something that can disagree with it — a
@@ -1055,10 +1055,13 @@ Open:
 - ✅ The container image runs on plain Debian with security updates, so the release scan passes; `lettre` 0.11.26 clears five new advisories (#74).
 - ✅ Hands ask the owner before calls that cannot be undone (`channel_send`, `email_send`, `file_delete`, `git_push`, `agent_kill`), and a hand's `[[ask_first]]` rules make chosen calls always ask; the Trading Hand waits for approval before any live Alpaca order (#75).
 
-## Unreleased
+## Shipped in v1.0.2
 
 - ✅ FreEco.ai naming everywhere; OpenFang/RightNow remains, donation button and legacy env fallbacks removed; licence notices moved to THIRD_PARTY_NOTICES.md; SUSTAINABILITY.md added.
+- ✅ Dashboard buttons work again (sign-in prompt can be skipped or a password set), and the desktop app no longer flashes console windows on Windows.
 - ✅ Update checks, installers and docs point at `FreecoDAO/freeco-ai-os`, so installs see v1.0.1 and later.
+
+## Unreleased
 
 ## Planned — containers, users, local and cloud
 
