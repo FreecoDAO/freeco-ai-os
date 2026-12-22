@@ -19,7 +19,7 @@ The approved agreement must, at minimum:
    law terms;
 6. incorporate the eligibility policy and a fair notice/appeal process; and
 7. expressly preserve all required upstream and third-party notices and
-   licenses, including `LICENSE-APACHE` and `LICENSE-MIT`.
+   licenses, including `LICENSE.md`, `LICENSE-APACHE` and `LICENSE-MIT`.
 
 The agreement must not claim exclusive ownership of OpenFang-derived or other
 third-party material and cannot retract open-source permissions already

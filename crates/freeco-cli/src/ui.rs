@@ -45,7 +45,10 @@ pub fn error(msg: &str) {
 /// Brand banner: ">> FreEco.ai"
 pub fn banner() {
     println!("  {} {}", ">>".bright_cyan().bold(), "FreEco.ai".bold());
-    println!("     {}", "The open-source agent operating system".dimmed());
+    println!(
+        "     {}",
+        "The ethical source agent operating system".dimmed()
+    );
 }
 
 /// Section header: ">> Title" in cyan.

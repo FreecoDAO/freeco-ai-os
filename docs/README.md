@@ -1,6 +1,6 @@
 # FreEco.ai Documentation
 
-Welcome to the FreEco.ai documentation. FreEco.ai is the open-source Agent Operating System -- 22 Rust crates plus `xtask`, 40 channels, 67 skills, 20 LLM providers, 76 API endpoints, and 16 security systems in a single binary.
+Welcome to the FreEco.ai documentation. FreEco.ai is the ethical source Agent Operating System -- 22 Rust crates plus `xtask`, 40 channels, 67 skills, 20 LLM providers, 76 API endpoints, and 16 security systems in a single binary.
 
 ---
 

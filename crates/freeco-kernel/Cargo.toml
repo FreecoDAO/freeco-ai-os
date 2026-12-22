@@ -2,7 +2,8 @@
 name = "freeco-kernel"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
+publish.workspace = true
 description = "Core kernel for the FreEco.ai Ethical AI Agentic OS"
 
 [dependencies]

@@ -12,9 +12,14 @@ documentation, membership and subscription entitlements, and original code or
 content created by Free Eco Association after the applicable contributor
 agreement is in place.
 
-The `LICENSE-APACHE` and `LICENSE-MIT` files are retained without modification.
-They continue to govern code and other material received under those licenses,
-including OpenFang-derived material and third-party dependencies. This
+The public source code is licensed under the FreEco Ethical Licence 1.0
+(`LICENSE.md`), a modified Hippocratic License 3.0.
+
+The `LICENSE-APACHE` and `LICENSE-MIT` files are retained; their licence texts
+are unchanged, and each now opens with a short note on its scope. They
+continue to govern releases up to and including 1.0.2, and code and other
+material received under those licenses, including OpenFang-derived material
+and third-party dependencies. This
 repository does not purport to revoke, narrow, or replace rights already
 granted under those licenses.
 

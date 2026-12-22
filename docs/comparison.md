@@ -18,7 +18,7 @@ the back office (CRM, accounting, voice) wired in rather than bolted on.
 |---|---|---|---|---|---|---|
 | **Runs when you are away** | ✅ scheduled, 24/7 | ❌ session-bound | ✅ | ❌ | ❌ | ⚠️ you build it |
 | **Self-hosted, your machine** | ✅ single binary | ❌ vendor cloud | ❌ | ❌ | ✅ editor only | ✅ |
-| **Open source** | ✅ | ❌ | ❌ | ❌ | ⚠️ mixed | ✅ |
+| **Source available** | ✅ ethical source licence | ❌ | ❌ | ❌ | ⚠️ mixed | ✅ |
 | **Works offline** | ✅ local models | ❌ | ❌ | ❌ | ⚠️ | ⚠️ |
 | **Multi-agent org chart** | ⚠️ one Concierge today; temporary clones coming | ❌ | ⚠️ opaque | ❌ | ❌ | ⚠️ you build it |
 | **Spend caps per agent** | ✅ budget engine | ❌ | ❌ | ❌ | ❌ | ❌ |

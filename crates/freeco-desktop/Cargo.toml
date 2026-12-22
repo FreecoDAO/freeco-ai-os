@@ -2,7 +2,8 @@
 name = "freeco-desktop"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
+publish.workspace = true
 description = "Native desktop application for FreEco.ai (Tauri 2.0)"
 
 [build-dependencies]

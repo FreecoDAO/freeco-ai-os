@@ -84,13 +84,13 @@ const AFTER_HELP: &str = "\
   Docs:       https://github.com/FreecoDAO/freeco-ai-os
   Dashboard:  http://127.0.0.1:4200/ (when daemon is running)";
 
-/// FreEco.ai — the open-source Agent Operating System.
+/// FreEco.ai — the ethical source Agent Operating System.
 #[derive(Parser)]
 #[command(
     name = "freeco-ai",
     version,
-    about = "\u{1F40D} FreEco.ai \u{2014} Open-source Agent Operating System",
-    long_about = "\u{1F40D} FreEco.ai \u{2014} Open-source Agent Operating System\n\n\
+    about = "\u{1F40D} FreEco.ai \u{2014} Ethical source Agent Operating System",
+    long_about = "\u{1F40D} FreEco.ai \u{2014} Ethical source Agent Operating System\n\n\
                   Deploy, manage, and orchestrate AI agents from your terminal.\n\
                   40 channels \u{00b7} 60 skills \u{00b7} 50+ models \u{00b7} infinite possibilities.",
     after_help = AFTER_HELP,

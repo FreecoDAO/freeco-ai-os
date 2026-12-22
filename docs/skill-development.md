@@ -258,29 +258,47 @@ if __name__ == "__main__":
     main()
 ```
 
-### Using the FreEco.ai Python SDK
+### Python skills and the Python SDK
 
-For more advanced skills, use the Python SDK (`sdk/python/freeco_ai_sdk.py`):
+Python skills should not use the Python SDK. The SDK is not shipped with
+FreEco.ai, and the skill runner starts the script with a cleared environment
+(no `PYTHONPATH`), so a skill cannot rely on it being importable. Use the plain
+stdin/stdout JSON protocol shown above.
+
+The SDK (`sdk/python/freeco_ai_sdk.py`, see `sdk/python/README.md`) is for
+**Python agents**: agents whose manifest sets `module = "python:path/to/agent.py"`,
+which the kernel runs as a subprocess instead of the LLM agent loop. The kernel
+sends one JSON line on stdin, `{"type": "message", "agent_id": "...",
+"message": "...", "context": {...}}`, and reads `{"type": "response", "text":
+"..."}` back from stdout. The SDK handles both sides:
 
 ```python
 #!/usr/bin/env python3
-from freeco_ai_sdk import SkillHandler
+from freeco_ai_sdk import Agent, log
 
-handler = SkillHandler()
+agent = Agent()
 
-@handler.tool("summarize_url")
-def summarize_url(url: str) -> str:
-    # Your implementation here
-    return "Summary..."
-
-@handler.tool("extract_links")
-def extract_links(url: str) -> str:
-    # Your implementation here
-    return "link1\nlink2"
+@agent.on_message
+def handle(message: str, context: dict) -> str:
+    log(f"got {len(message)} characters")
+    return f"You said: {message}"
 
 if __name__ == "__main__":
-    handler.run()
+    agent.run()
 ```
+
+For a script without the decorator, use the functions directly:
+
+```python
+from freeco_ai_sdk import read_input, respond
+
+data = read_input()
+respond(f"Echo: {data['message']}")
+```
+
+The kernel passes its own `PYTHONPATH` to Python agents, so install the SDK
+into the interpreter the daemon uses (`pip install ./sdk/python`) or set
+`PYTHONPATH` to the `sdk/python` directory before starting the daemon.
 
 ---
 

@@ -171,6 +171,16 @@ jobs:
       # Gate every workspace crate on rustfmt to keep `cargo fmt --all --check` clean.
       # See issue #1121.
       - run: cargo fmt --all -- --check
+      # npm and setuptools only package a licence file that sits inside the
+      # package directory, so each package carries a copy of LICENSE.md.
+      # This keeps every copy identical to the root file.
+      - name: Licence copies match LICENSE.md
+        run: |
+          for copy in sdk/python/LICENSE.md sdk/javascript/LICENSE.md \
+                      packages/whatsapp-gateway/LICENSE.md \
+                      integrations/claude-code-plugin/LICENSE.md; do
+            cmp LICENSE.md "$copy" || { echo "::error file=$copy::differs from LICENSE.md; copy the root file over it"; exit 1; }
+          done
 
   audit:
     name: Security Audit

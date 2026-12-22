@@ -2,25 +2,80 @@ openapi: "3.0.3"
 info:
   title: FreEco.ai API
   description: |
-    REST API for the FreEco.ai Agent Operating System.
-    See full documentation at https://freeco.ai/docs/api-reference
-  version: "0.6.9"
+    REST API for the FreEco.ai Ethical AI Agentic OS.
+
+    This document covers the most important routes, not all of them. The
+    full route table is in crates/freeco-api/src/server.rs. See also
+    https://freeco.ai/docs/api-reference
+  version: "1.0.2"
   license:
-    name: MIT
-    url: https://opensource.org/licenses/MIT
+    name: FreEco Ethical Licence 1.0 (modified Hippocratic License 3.0)
+    url: https://github.com/FreecoDAO/freeco-ai-os/blob/main/LICENSE.md
 
 servers:
   - url: http://127.0.0.1:4200
     description: Local daemon (default)
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: The daemon's API key (api_key in config). Not needed on a loopback bind without a key.
+  parameters:
+    AgentId:
+      name: id
+      in: path
+      required: true
+      description: Agent UUID
+      schema:
+        type: string
+    ApprovalId:
+      name: id
+      in: path
+      required: true
+      description: Approval request UUID
+      schema:
+        type: string
+        format: uuid
+    GrantId:
+      name: id
+      in: path
+      required: true
+      description: Permission grant id
+      schema:
+        type: string
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+    FreezeState:
+      type: object
+      properties:
+        frozen:
+          type: boolean
+        suspended:
+          type: integer
+          description: Agents suspended by this call (POST only)
+        resumed:
+          type: integer
+          description: Agents resumed by this call (unfreeze only)
+
+security:
+  - bearerAuth: []
+  - {}
 
 paths:
   /api/health:
     get:
       summary: Health check
       operationId: health
+      security: []
       responses:
         "200":
-          description: Daemon is healthy
+          description: Daemon health
           content:
             application/json:
               schema:
@@ -28,7 +83,10 @@ paths:
                 properties:
                   status:
                     type: string
-                    example: ok
+                    enum: [ok, degraded]
+                  version:
+                    type: string
+                    example: "1.0.2"
 
   /api/version:
     get:
@@ -44,7 +102,15 @@ paths:
                 properties:
                   version:
                     type: string
-                    example: "0.6.9"
+                    example: "1.0.2"
+
+  /api/status:
+    get:
+      summary: System status
+      operationId: status
+      responses:
+        "200":
+          description: System status overview
 
   /api/agents:
     get:
@@ -64,10 +130,10 @@ paths:
                       type: string
                     name:
                       type: string
-                    status:
+                    state:
                       type: string
     post:
-      summary: Spawn a new agent
+      summary: Spawn a new agent from a manifest or a template
       operationId: spawnAgent
       requestBody:
         required: true
@@ -75,25 +141,50 @@ paths:
           application/json:
             schema:
               type: object
+              description: Give manifest_toml, or template when manifest_toml is empty.
               properties:
-                name:
+                manifest_toml:
                   type: string
-                profile:
+                  description: Agent manifest as a TOML string
+                template:
                   type: string
+                  description: Template name, letters, digits, - and _ only
+                signed_manifest:
+                  type: string
+                  description: Optional Ed25519 signed manifest envelope (JSON)
       responses:
         "201":
           description: Agent created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  agent_id:
+                    type: string
+                  name:
+                    type: string
+                  security_review:
+                    type: string
+        "400":
+          description: Invalid manifest or template name
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Template not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /api/agents/{id}:
+    parameters:
+      - $ref: "#/components/parameters/AgentId"
     get:
       summary: Get agent details
       operationId: getAgent
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
       responses:
         "200":
           description: Agent details
@@ -102,37 +193,50 @@ paths:
     delete:
       summary: Kill an agent
       operationId: killAgent
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
       responses:
         "200":
           description: Agent terminated
+        "404":
+          description: Agent not found
 
   /api/agents/{id}/message:
+    parameters:
+      - $ref: "#/components/parameters/AgentId"
     post:
       summary: Send a message to an agent
       operationId: sendMessage
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
+              required:
+                - message
               properties:
                 message:
                   type: string
-              required:
-                - message
+                attachments:
+                  type: array
+                  items:
+                    type: object
+                    required:
+                      - file_id
+                    properties:
+                      file_id:
+                        type: string
+                      filename:
+                        type: string
+                      content_type:
+                        type: string
+                sender_id:
+                  type: string
+                sender_name:
+                  type: string
+                session_id:
+                  type: string
+                metadata:
+                  type: object
       responses:
         "200":
           description: Agent response
@@ -143,11 +247,215 @@ paths:
                 properties:
                   response:
                     type: string
+                  input_tokens:
+                    type: integer
+                  output_tokens:
+                    type: integer
+                  iterations:
+                    type: integer
+                  cost_usd:
+                    type: number
+        "400":
+          description: Invalid agent id or request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Agent not found
+        "413":
+          description: Message too large
+        "503":
+          description: System is frozen (emergency stop engaged)
 
-  /api/status:
+  /api/approvals:
     get:
-      summary: System status
-      operationId: status
+      summary: List pending and recent approval requests
+      operationId: listApprovals
       responses:
         "200":
-          description: System status overview
+          description: Approval requests
+    post:
+      summary: Create an approval request (external integrations)
+      operationId: createApproval
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - agent_id
+                - tool_name
+              properties:
+                agent_id:
+                  type: string
+                tool_name:
+                  type: string
+                description:
+                  type: string
+                action_summary:
+                  type: string
+                aim:
+                  type: string
+                consequences:
+                  type: string
+                reversible:
+                  type: boolean
+      responses:
+        "201":
+          description: Request created and pending
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  status:
+                    type: string
+                    example: pending
+
+  /api/approvals/{id}/approve:
+    parameters:
+      - $ref: "#/components/parameters/ApprovalId"
+    post:
+      summary: Approve a pending request
+      operationId: approveRequest
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                remember:
+                  type: boolean
+                  description: Store an "Always allow" permission grant
+      responses:
+        "200":
+          description: Approved
+        "400":
+          description: Invalid approval id
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: No pending request with this id
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/approvals/{id}/reject:
+    parameters:
+      - $ref: "#/components/parameters/ApprovalId"
+    post:
+      summary: Reject a pending request
+      operationId: rejectRequest
+      responses:
+        "200":
+          description: Rejected
+        "400":
+          description: Invalid approval id
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: No pending request with this id
+
+  /api/system/freeze:
+    get:
+      summary: Current emergency-freeze state
+      operationId: getFreeze
+      responses:
+        "200":
+          description: Freeze state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FreezeState"
+    post:
+      summary: Engage the emergency stop and suspend running agents
+      operationId: freezeSystem
+      responses:
+        "200":
+          description: Frozen
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FreezeState"
+    delete:
+      summary: Release the emergency stop and resume agents
+      operationId: unfreezeSystemDelete
+      responses:
+        "200":
+          description: Unfrozen
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FreezeState"
+
+  /api/system/unfreeze:
+    post:
+      summary: Release the emergency stop and resume agents
+      operationId: unfreezeSystem
+      responses:
+        "200":
+          description: Unfrozen
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FreezeState"
+
+  /api/permissions/grants:
+    get:
+      summary: List remembered "Always allow" permission grants
+      operationId: listPermissionGrants
+      responses:
+        "200":
+          description: Grants, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  grants:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        agent_id:
+                          type: string
+                        agent_name:
+                          type: string
+                        tool_name:
+                          type: string
+                        command_prefix:
+                          type: string
+                        created_at:
+                          type: string
+                        created_by:
+                          type: string
+                  total:
+                    type: integer
+
+  /api/permissions/grants/{id}:
+    parameters:
+      - $ref: "#/components/parameters/GrantId"
+    delete:
+      summary: Revoke a remembered permission grant
+      operationId: revokePermissionGrant
+      responses:
+        "200":
+          description: Revoked
+        "404":
+          description: No grant with this id
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
