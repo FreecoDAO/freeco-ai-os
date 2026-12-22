@@ -35,7 +35,7 @@ const RUNTIME_TIMEOUT: Duration = Duration::from_secs(20);
 async fn ensure_image(rt: &str, image: &str) -> Result<(), HandError> {
     let present = tokio::time::timeout(
         Duration::from_secs(30),
-        tokio::process::Command::new(rt)
+        quiet_command(rt)
             .kill_on_drop(true)
             .args(["image", "inspect", image])
             .stdout(std::process::Stdio::null())
@@ -49,7 +49,7 @@ async fn ensure_image(rt: &str, image: &str) -> Result<(), HandError> {
     tracing::info!(image, "pulling image before first start");
     let out = tokio::time::timeout(
         Duration::from_secs(45 * 60),
-        tokio::process::Command::new(rt)
+        quiet_command(rt)
             .kill_on_drop(true)
             .args(["pull", image])
             .stdout(std::process::Stdio::null())
@@ -113,7 +113,7 @@ async fn restart_wsl_then_start() -> bool {
     );
     let _ = tokio::time::timeout(
         Duration::from_secs(90),
-        tokio::process::Command::new("wsl")
+        quiet_command("wsl")
             .kill_on_drop(true)
             .arg("--shutdown")
             .status(),
@@ -241,7 +241,7 @@ pub fn vm_fix_command(id: &str) -> Option<String> {
 async fn vm_ssh(script: &str, timeout: Duration) -> Option<String> {
     let out = tokio::time::timeout(
         timeout,
-        tokio::process::Command::new("podman")
+        quiet_command("podman")
             .kill_on_drop(true)
             .args(["machine", "ssh", script])
             .stdout(std::process::Stdio::piped())
@@ -267,7 +267,7 @@ pub async fn check_vm_resolver() -> Option<VmIssue> {
     }
     let present = tokio::time::timeout(
         RUNTIME_TIMEOUT,
-        tokio::process::Command::new("podman")
+        quiet_command("podman")
             .kill_on_drop(true)
             .args(["machine", "ssh", "test -f /etc/resolv.conf"])
             .stdout(std::process::Stdio::null())
@@ -414,7 +414,7 @@ pub async fn try_start_runtime() -> bool {
 async fn machine_port_open() -> Option<bool> {
     let out = tokio::time::timeout(
         RUNTIME_TIMEOUT,
-        tokio::process::Command::new("podman")
+        quiet_command("podman")
             .kill_on_drop(true)
             .args([
                 "system",
@@ -455,7 +455,7 @@ async fn machine_port_open() -> Option<bool> {
 async fn start_podman_machine() -> bool {
     let listed = tokio::time::timeout(
         RUNTIME_TIMEOUT,
-        tokio::process::Command::new("podman")
+        quiet_command("podman")
             .kill_on_drop(true)
             .args(["machine", "list", "--format", "{{.Name}}"])
             .output(),
@@ -529,7 +529,7 @@ async fn start_podman_machine() -> bool {
 async fn podman_machine(args: &[&str], timeout_secs: u64) -> (bool, String) {
     let run = tokio::time::timeout(
         Duration::from_secs(timeout_secs),
-        tokio::process::Command::new("podman")
+        quiet_command("podman")
             .kill_on_drop(true)
             .arg("machine")
             .args(args)
@@ -560,7 +560,7 @@ pub async fn runtime_status() -> RuntimeStatus {
     }
     let listed = tokio::time::timeout(
         RUNTIME_TIMEOUT,
-        tokio::process::Command::new("podman")
+        quiet_command("podman")
             .kill_on_drop(true)
             .args(["machine", "list", "--format", "{{.Name}}"])
             .output(),
@@ -608,7 +608,7 @@ impl RuntimeStatus {
 }
 
 async fn probe(runtime: &str) -> bool {
-    let cmd = tokio::process::Command::new(runtime)
+    let cmd = quiet_command(runtime)
         .kill_on_drop(true)
         .arg("version")
         .arg("--format")
@@ -781,7 +781,7 @@ fn startup_order(services: &[crate::HandService]) -> Result<Vec<usize>, HandErro
 async fn wait_service_healthy(rt: &str, name: &str, cmd: &[String], budget_secs: u64) -> bool {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(budget_secs);
     while tokio::time::Instant::now() < deadline {
-        let mut c = tokio::process::Command::new(rt);
+        let mut c = quiet_command(rt);
         c.kill_on_drop(true);
         c.arg("exec").arg(name);
         for part in cmd {
@@ -820,7 +820,7 @@ async fn start_native_stack(
     // Idempotent: an existing network from a previous start is fine.
     let _ = tokio::time::timeout(
         RUNTIME_TIMEOUT,
-        tokio::process::Command::new(rt)
+        quiet_command(rt)
             .kill_on_drop(true)
             .args(["network", "create", &net])
             .stdout(std::process::Stdio::null())
@@ -836,7 +836,7 @@ async fn start_native_stack(
         if is_running(&name).await {
             continue;
         }
-        let _ = tokio::process::Command::new(rt)
+        let _ = quiet_command(rt)
             .kill_on_drop(true)
             .args(["rm", "-f", &name])
             .stdout(std::process::Stdio::null())
@@ -846,7 +846,7 @@ async fn start_native_stack(
 
         ensure_image(rt, &svc.image).await?;
 
-        let mut cmd = tokio::process::Command::new(rt);
+        let mut cmd = quiet_command(rt);
         cmd.kill_on_drop(true);
         cmd.args(["run", "-d", "--name", &name, "--restart", &spec.restart]);
         // The alias is what makes `postgres://user@db:5432` resolve inside the
@@ -972,7 +972,7 @@ async fn start_stack(
     let project = project_name(hand_id, tenant);
     let out = tokio::time::timeout(
         Duration::from_secs(900), // first run pulls images; a CRM stack is gigabytes
-        tokio::process::Command::new(rt)
+        quiet_command(rt)
             .kill_on_drop(true)
             .args(["compose", "-p", &project, "up", "-d"])
             .current_dir(&dir)
@@ -1034,7 +1034,7 @@ pub async fn is_running(name: &str) -> bool {
     let Some(rt) = runtime().await else {
         return false;
     };
-    let out = tokio::process::Command::new(rt)
+    let out = quiet_command(rt)
         .kill_on_drop(true)
         .args([
             "ps",
@@ -1090,7 +1090,7 @@ pub async fn start(
 
     // Remove any stopped container of the same name, or `run` fails on the
     // leftover rather than starting.
-    let _ = tokio::process::Command::new(rt)
+    let _ = quiet_command(rt)
         .kill_on_drop(true)
         .args(["rm", "-f", &name])
         .stdout(std::process::Stdio::null())
@@ -1100,7 +1100,7 @@ pub async fn start(
 
     ensure_image(rt, &spec.image).await?;
 
-    let mut cmd = tokio::process::Command::new(rt);
+    let mut cmd = quiet_command(rt);
     cmd.kill_on_drop(true);
     cmd.args(["run", "-d", "--name", &name, "--restart", &spec.restart]);
 
@@ -1196,7 +1196,7 @@ pub async fn stop_native_stack(
         let name = service_container_name(hand_id, tenant, &spec.services[idx].name);
         let _ = tokio::time::timeout(
             Duration::from_secs(60),
-            tokio::process::Command::new(rt)
+            quiet_command(rt)
                 .kill_on_drop(true)
                 .args(["stop", &name])
                 .status(),
@@ -1204,7 +1204,7 @@ pub async fn stop_native_stack(
         .await;
         // Removed, not just stopped: the container is recreated on next start,
         // while the named volumes -- the actual data -- are left untouched.
-        let _ = tokio::process::Command::new(rt)
+        let _ = quiet_command(rt)
             .kill_on_drop(true)
             .args(["rm", "-f", &name])
             .stdout(std::process::Stdio::null())
@@ -1212,7 +1212,7 @@ pub async fn stop_native_stack(
             .status()
             .await;
     }
-    let _ = tokio::process::Command::new(rt)
+    let _ = quiet_command(rt)
         .kill_on_drop(true)
         .args(["network", "rm", &network_name(hand_id, tenant)])
         .stdout(std::process::Stdio::null())
@@ -1231,7 +1231,7 @@ pub async fn stop(hand_id: &str, tenant: Option<&str>, is_stack: bool) -> Result
         let dir = stack_dir(hand_id, tenant);
         let _ = tokio::time::timeout(
             Duration::from_secs(180),
-            tokio::process::Command::new(rt)
+            quiet_command(rt)
                 .kill_on_drop(true)
                 .args(["compose", "-p", &project, "down"])
                 .current_dir(&dir)
@@ -1243,7 +1243,7 @@ pub async fn stop(hand_id: &str, tenant: Option<&str>, is_stack: bool) -> Result
     let name = container_name(hand_id, tenant);
     let _ = tokio::time::timeout(
         Duration::from_secs(60),
-        tokio::process::Command::new(rt)
+        quiet_command(rt)
             .kill_on_drop(true)
             .args(["stop", &name])
             .status(),
@@ -1397,6 +1397,19 @@ pub async fn probe_health(url: &str, timeout: Duration) -> HealthProbe {
             e.to_string()
         }),
     }
+}
+
+/// A `podman`/`docker` command that opens no console window on Windows.
+///
+/// The desktop app is a GUI process, so every plain spawn got its own black
+/// window. Health checks here run every few seconds per service, which made
+/// windows flash continuously while a service hand was starting.
+fn quiet_command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
+    #[allow(unused_mut)]
+    let mut cmd = tokio::process::Command::new(program);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    cmd
 }
 
 #[cfg(test)]
