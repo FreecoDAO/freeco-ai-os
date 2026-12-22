@@ -25,6 +25,42 @@ fn format_uptime(secs: u64) -> String {
     }
 }
 
+/// Engage the emergency stop in-process and tell the owner with a
+/// notification. Used by the tray item and the global hotkey.
+///
+/// Returns `false` when the kernel is not running (nothing to stop).
+pub(crate) fn engage_estop<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    actor: &'static str,
+    reason: &'static str,
+) -> bool {
+    let Some(ks) = app.try_state::<crate::KernelState>() else {
+        return false;
+    };
+    let kernel = ks.kernel.clone();
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let report = kernel.engage_emergency_stop(actor, reason).await;
+        warn!(
+            actor,
+            runs_aborted = report.runs_aborted,
+            "Emergency stop engaged from the desktop app"
+        );
+        let body = if report.persisted {
+            "Everything is halted. Resume from the dashboard's STOP button."
+        } else {
+            "Everything is halted, but the stop could not be saved to disk and will not survive a restart."
+        };
+        let _ = app_handle
+            .notification()
+            .builder()
+            .title("Emergency STOP engaged")
+            .body(body)
+            .show();
+    });
+    true
+}
+
 /// Build and register the system tray icon with enhanced menu.
 pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // Action items
@@ -196,30 +232,7 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 });
             }
             "estop" => {
-                if let Some(ks) = app.try_state::<crate::KernelState>() {
-                    let kernel = ks.kernel.clone();
-                    let app_handle = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let report = kernel
-                            .engage_emergency_stop("tray", "Emergency STOP from the tray")
-                            .await;
-                        warn!(
-                            runs_aborted = report.runs_aborted,
-                            "Emergency stop engaged from the system tray"
-                        );
-                        let body = if report.persisted {
-                            "Everything is halted. Resume from the dashboard's STOP button."
-                        } else {
-                            "Everything is halted, but the stop could not be saved to disk and will not survive a restart."
-                        };
-                        let _ = app_handle
-                            .notification()
-                            .builder()
-                            .title("Emergency STOP engaged")
-                            .body(body)
-                            .show();
-                    });
-                } else {
+                if !engage_estop(app, "tray", "Emergency STOP from the tray") {
                     warn!("Emergency STOP requested from the tray, but the kernel is not running");
                 }
             }

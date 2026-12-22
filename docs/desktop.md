@@ -89,6 +89,7 @@ The system tray (defined in `src/tray.rs`) provides quick access without bringin
 |-----------|----------|
 | **Show Window** | Calls `show()`, `unminimize()`, and `set_focus()` on the main WebView window |
 | **Open in Browser** | Reads the port from managed `PortState` and opens `http://127.0.0.1:{port}` in the default browser |
+| **Emergency STOP** | Engages the emergency stop in-process: every model call, run, tool, sandbox process and the WhatsApp gateway stop until the owner resumes from the dashboard or with `freeco-ai resume` |
 | **Agents: N running** | Disabled (info only) — shows current agent count |
 | **Status: Running (uptime)** | Disabled (info only) — shows uptime in human-readable format |
 | **Launch at Login** | Checkbox — toggles OS-level auto-start via `tauri-plugin-autostart` |
@@ -99,6 +100,17 @@ The system tray (defined in `src/tray.rs`) provides quick access without bringin
 The tray tooltip reads **"FreEco.ai Agent OS"**.
 
 **Left-click on tray icon** shows the main window (same as "Show Window" menu item). This is implemented via `on_tray_icon_event` listening for `MouseButton::Left` with `MouseButtonState::Up`.
+
+### Global Shortcuts
+
+Registered system-wide by `src/shortcuts.rs`:
+
+| Shortcut | Action |
+|----------|--------|
+| `Ctrl+Shift+O` | Show and focus the window |
+| `Ctrl+Shift+N` | Show the window on the Agents page |
+| `Ctrl+Shift+C` | Show the window on the Chat page |
+| `Ctrl+Shift+Alt+S` | **Emergency STOP**, the same as the tray item. It halts the whole system in-process without opening the window and shows a notification. Resume from the dashboard or with `freeco-ai resume`. |
 
 ### Single-Instance Enforcement
 
@@ -348,7 +360,7 @@ The `"targets": "all"` setting generates every available package format for the 
 | `tauri-plugin-single-instance` | 2 | Prevents multiple instances (desktop only) |
 | `tauri-plugin-autostart` | 2 | Launch at OS login (desktop only) |
 | `tauri-plugin-updater` | 2 | Signed auto-updates from GitHub Releases (desktop only) |
-| `tauri-plugin-global-shortcut` | 2 | Ctrl+Shift+O/N/C shortcuts (desktop only) |
+| `tauri-plugin-global-shortcut` | 2 | Ctrl+Shift+O/N/C shortcuts and the Ctrl+Shift+Alt+S emergency stop (desktop only) |
 
 ### Capabilities
 

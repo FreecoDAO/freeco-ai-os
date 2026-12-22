@@ -68,6 +68,64 @@ pub struct ClaudeCodeDriver {
     container: Option<(String, String)>,
 }
 
+/// Containers this process ran the CLI in (`(runtime, name)`), so the
+/// emergency stop can kill the CLI inside them. Killing the `podman exec`
+/// client does not end the process it started in the container.
+static USED_CONTAINERS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+fn remember_container(runtime: &str, name: &str) {
+    let mut used = USED_CONTAINERS.lock().unwrap_or_else(|e| e.into_inner());
+    if !used.iter().any(|(r, n)| r == runtime && n == name) {
+        used.push((runtime.to_string(), name.to_string()));
+    }
+}
+
+/// The containers the driver has run the CLI in.
+fn used_containers() -> Vec<(String, String)> {
+    USED_CONTAINERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// Kills the driver's CLI calls inside the container and nothing else:
+/// every process whose command line is a print-mode call (`-p
+/// --output-format`, which only the driver uses), or that renamed itself to
+/// plain `claude`. PID 1 and the script's own shell are skipped. The pattern
+/// is split by quotes so the script's own command line never matches it.
+/// Needs only `sh` and `/proc`, not `pkill`.
+const KILL_CLI_IN_CONTAINER: &str = r#"for p in /proc/[0-9]*; do pid=${p#/proc/}; [ "$pid" = 1 ] && continue; [ "$pid" = $$ ] && continue; cmd=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null); case "$cmd" in *"-p --output-"format*|"claude"|"claude ") kill -9 "$pid" 2>/dev/null;; esac; done; exit 0"#;
+
+/// Emergency stop: kill every Claude Code CLI call the driver started inside
+/// a container (`podman:<name>` / `docker:<name>`). Only containers the
+/// driver itself exec'd into are touched, never the daemon's own container
+/// or an unrelated one. Each step is bounded. Returns how many containers
+/// were reached.
+pub async fn kill_container_calls() -> usize {
+    let mut reached = 0;
+    for (runtime, name) in used_containers() {
+        let ran = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            crate::quiet_command::quiet_async(&runtime)
+                .args(["exec", name.as_str(), "sh", "-c", KILL_CLI_IN_CONTAINER])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status(),
+        )
+        .await;
+        match ran {
+            Ok(Ok(status)) if status.success() => {
+                warn!(container = %name, "Emergency stop: Claude Code calls in the container killed");
+                reached += 1;
+            }
+            _ => {
+                warn!(container = %name, "Emergency stop: could not reach the Claude Code container")
+            }
+        }
+    }
+    reached
+}
+
 /// Node options for the CLI in its container: connect over IPv4 first and
 /// do not race IPv6. See `build_command`.
 const NODE_NET_OPTIONS: &str =
@@ -165,6 +223,7 @@ impl ClaudeCodeDriver {
     ) -> (tokio::process::Command, String) {
         let mut cmd = match &self.container {
             Some((runtime, name)) => {
+                remember_container(runtime, name);
                 let mut c = tokio::process::Command::new(runtime);
                 // `-e NAME` without a value copies it from this process, so
                 // the token reaches the CLI without being written into the
@@ -1513,6 +1572,34 @@ mod tests {
         };
         assert!(args(true).contains(&"--include-partial-messages".to_string()));
         assert!(!args(false).contains(&"--include-partial-messages".to_string()));
+    }
+
+    #[test]
+    fn container_calls_are_remembered_for_the_emergency_stop() {
+        let driver = ClaudeCodeDriver::new(Some("podman:freeco-estop-test".into()), true);
+        let _ = driver.build_command(&tool_request(), false);
+        let _ = driver.build_command(&tool_request(), true);
+        let used = used_containers();
+        let hits = used
+            .iter()
+            .filter(|(r, n)| r == "podman" && n == "freeco-estop-test")
+            .count();
+        assert_eq!(hits, 1, "remembered once: {used:?}");
+        // A host CLI is not a container.
+        let host = ClaudeCodeDriver::new(Some("claude".into()), true);
+        let _ = host.build_command(&tool_request(), false);
+        assert!(!used_containers().iter().any(|(_, n)| n == "claude"));
+    }
+
+    #[test]
+    fn the_in_container_kill_matches_only_driver_calls() {
+        // Print-mode calls, as the driver builds them, matched by a pattern
+        // the script's own command line does not contain.
+        assert!(KILL_CLI_IN_CONTAINER.contains(r#"*"-p --output-"format*"#));
+        assert!(!KILL_CLI_IN_CONTAINER.contains("-p --output-format"));
+        // PID 1 (the container's keep-alive) and the script itself are spared.
+        assert!(KILL_CLI_IN_CONTAINER.contains(r#"[ "$pid" = 1 ] && continue"#));
+        assert!(KILL_CLI_IN_CONTAINER.contains(r#"[ "$pid" = $$ ] && continue"#));
     }
 
     #[test]

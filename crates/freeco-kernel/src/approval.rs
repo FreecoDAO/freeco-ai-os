@@ -418,7 +418,7 @@ impl ApprovalManager {
         let mut grants = self.grants_lock();
         grants.retain(|g| g.is_live(now));
         let mut out = grants.clone();
-        out.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        out.sort_by_key(|g| std::cmp::Reverse(g.created_at));
         out
     }
 

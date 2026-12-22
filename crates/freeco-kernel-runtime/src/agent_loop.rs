@@ -993,6 +993,7 @@ pub async fn run_agent_loop(
             None,
             &manifest.fallback_models,
             &mut served_by_fallback,
+            estop.as_ref(),
         )
         .await?;
 
@@ -1926,6 +1927,17 @@ pub fn should_try_fallback(category: llm_errors::LlmErrorCategory) -> bool {
     )
 }
 
+/// `driver` wrapped with the emergency stop, when there is one.
+fn with_latch(
+    driver: Arc<dyn LlmDriver>,
+    latch: Option<&Arc<crate::estop::EmergencyStop>>,
+) -> Arc<dyn LlmDriver> {
+    match latch {
+        Some(latch) => crate::drivers::latched::LatchedDriver::wrap(driver, Arc::clone(latch)),
+        None => driver,
+    }
+}
+
 /// Run `fut` unless the emergency stop is or becomes engaged; with no latch
 /// it simply runs.
 async fn unless_halted<F: std::future::Future>(
@@ -1955,6 +1967,9 @@ async fn call_with_retry(
     // so the caller can tell the user which model actually replied. Left
     // untouched on the normal path.
     served_by: &mut Option<String>,
+    // The emergency stop. Fallback drivers are created here, not through
+    // the kernel, so each one is wrapped with it too.
+    latch: Option<&Arc<crate::estop::EmergencyStop>>,
 ) -> FreecoResult<crate::llm_driver::CompletionResponse> {
     // Check circuit breaker before calling
     if let (Some(provider), Some(cooldown)) = (provider, cooldown) {
@@ -2098,6 +2113,9 @@ async fn call_with_retry(
                                 continue;
                             }
                         };
+                        // A fallback obeys the emergency stop like the
+                        // primary: refused while engaged, dropped mid-call.
+                        let fb_driver = with_latch(fb_driver, latch);
                         let mut fb_request = request.clone();
                         fb_request.model = fb.model.clone();
                         warn!(
@@ -2117,6 +2135,8 @@ async fn call_with_retry(
                                 *served_by = Some(format!("{}/{}", fb.provider, fb.model));
                                 return Ok(response);
                             }
+                            // The emergency stop ends the chain.
+                            Err(LlmError::Halted) => return Err(FreecoError::Halted),
                             Err(fb_err) => {
                                 warn!(
                                     fallback_index = fb_idx,
@@ -2161,6 +2181,8 @@ async fn stream_with_retry(
     provider: Option<&str>,
     cooldown: Option<&ProviderCooldown>,
     fallback_models: &[FallbackModel],
+    // The emergency stop; fallback drivers created here are wrapped with it.
+    latch: Option<&Arc<crate::estop::EmergencyStop>>,
 ) -> FreecoResult<crate::llm_driver::CompletionResponse> {
     // Check circuit breaker before calling
     if let (Some(provider), Some(cooldown)) = (provider, cooldown) {
@@ -2301,6 +2323,9 @@ async fn stream_with_retry(
                                 continue;
                             }
                         };
+                        // A fallback obeys the emergency stop like the
+                        // primary: refused while engaged, dropped mid-call.
+                        let fb_driver = with_latch(fb_driver, latch);
                         let mut fb_request = request.clone();
                         fb_request.model = fb.model.clone();
                         warn!(
@@ -2319,6 +2344,8 @@ async fn stream_with_retry(
                                 );
                                 return Ok(response);
                             }
+                            // The emergency stop ends the chain.
+                            Err(LlmError::Halted) => return Err(FreecoError::Halted),
                             Err(fb_err) => {
                                 warn!(
                                     fallback_index = fb_idx,
@@ -2748,6 +2775,7 @@ pub async fn run_agent_loop_streaming(
             Some(provider_name),
             None,
             &manifest.fallback_models,
+            estop.as_ref(),
         )
         .await?;
 
@@ -6979,7 +7007,7 @@ mod connect_retry_tests {
             calls: AtomicU32::new(0),
         };
         let mut served_by = None;
-        let response = call_with_retry(&driver, request(), None, None, &[], &mut served_by)
+        let response = call_with_retry(&driver, request(), None, None, &[], &mut served_by, None)
             .await
             .expect("the retry answers");
         assert_eq!(driver.calls.load(Ordering::SeqCst), 2);
@@ -6999,9 +7027,62 @@ mod connect_retry_tests {
             calls: AtomicU32::new(0),
         };
         let mut served_by = None;
-        let result = call_with_retry(&driver, request(), None, None, &[], &mut served_by).await;
+        let result =
+            call_with_retry(&driver, request(), None, None, &[], &mut served_by, None).await;
         assert!(result.is_err());
         assert_eq!(driver.calls.load(Ordering::SeqCst), 2);
+    }
+
+    /// A fallback driver is created inside the loop, not by the kernel, so it
+    /// must obey the emergency stop too: with the stop engaged the chain ends
+    /// with `Halted` and no backup model is called.
+    #[tokio::test]
+    async fn fallback_models_obey_the_emergency_stop() {
+        let driver = FlakyNetwork {
+            failures: u32::MAX,
+            calls: AtomicU32::new(0),
+        };
+        let latch = Arc::new(crate::estop::EmergencyStop::in_memory());
+        latch.engage("test", "stop").unwrap();
+        let fallbacks = vec![FallbackModel {
+            provider: "ollama".to_string(),
+            model: "backup".to_string(),
+            api_key_env: None,
+            base_url: Some("http://127.0.0.1:9".to_string()),
+        }];
+        let mut served_by = None;
+        let result = call_with_retry(
+            &driver,
+            request(),
+            None,
+            None,
+            &fallbacks,
+            &mut served_by,
+            Some(&latch),
+        )
+        .await;
+        assert!(matches!(result, Err(FreecoError::Halted)), "{result:?}");
+        assert!(served_by.is_none(), "no backup model answered");
+    }
+
+    #[test]
+    fn with_latch_wraps_only_when_there_is_a_latch() {
+        struct Never;
+        #[async_trait::async_trait]
+        impl LlmDriver for Never {
+            async fn complete(
+                &self,
+                _r: CompletionRequest,
+            ) -> Result<CompletionResponse, LlmError> {
+                Err(LlmError::Http("unused".to_string()))
+            }
+        }
+        let inner: Arc<dyn LlmDriver> = Arc::new(Never);
+        let same = with_latch(Arc::clone(&inner), None);
+        assert!(Arc::ptr_eq(&inner, &same));
+        let latch = Arc::new(crate::estop::EmergencyStop::in_memory());
+        let wrapped = with_latch(Arc::clone(&inner), Some(&latch));
+        assert!(!Arc::ptr_eq(&inner, &wrapped));
     }
 
     /// A reply that echoes a secret (one the gateway just restored, or one the
