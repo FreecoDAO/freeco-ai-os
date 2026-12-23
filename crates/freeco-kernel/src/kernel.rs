@@ -3125,7 +3125,10 @@ impl FreecoKernel {
                 .await
             }
         };
-        let result = match self.estop.guard(run).await {
+        // Boxed: the run holds every agent kind's future, and an agent that
+        // messages another agent nests one run inside the next. Kept on the
+        // stack, that overflows it in debug builds.
+        let result = match self.estop.guard(Box::pin(run)).await {
             Ok(result) => result,
             Err(halted) => Err(KernelError::Freeco(halted)),
         };
