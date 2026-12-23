@@ -14282,7 +14282,7 @@ impl GrantFilter {
 
 /// Body of `DELETE /api/permissions/grants`: `{"all": true}` revokes every
 /// allowance.
-#[derive(serde::Deserialize, Default, Default)]
+#[derive(serde::Deserialize, Default)]
 pub struct RevokeAllBody {
     #[serde(default)]
     pub all: bool,
@@ -14299,7 +14299,11 @@ fn small_json_body<T: serde::de::DeserializeOwned + Default>(body: &[u8]) -> T {
     if body.is_empty() || body.len() > SMALL_CONTROL_BODY_MAX {
         return T::default();
     }
-    serde_json::from_slice::<T>(body).unwrap_or_default()
+    // Same typed, fixed-shape parse the `Json` extractor does for every
+    // other route.
+    axum::Json::<T>::from_bytes(body)
+        .map(|axum::Json(v)| v)
+        .unwrap_or_default()
 }
 
 /// Optional body of POST /api/system/freeze.
