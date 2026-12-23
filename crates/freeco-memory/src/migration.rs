@@ -3,11 +3,12 @@
 //! Creates all tables needed by the memory substrate on first boot.
 
 use rusqlite::Connection;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 /// Current schema version.
 // Must be bumped whenever a migration is added, or the new migration
 // never runs on an existing database.
-const SCHEMA_VERSION: u32 = 18;
+const SCHEMA_VERSION: u32 = 19;
 
 /// Run all migrations to bring the database up to date.
 pub fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
@@ -90,6 +91,10 @@ pub fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
 
     if current_version < 18 {
         migrate_v18(conn)?;
+    }
+
+    if current_version < 19 {
+        migrate_v19(conn)?;
     }
 
     set_schema_version(conn, SCHEMA_VERSION)?;
@@ -1004,7 +1009,8 @@ fn migrate_v17(conn: &Connection) -> Result<(), rusqlite::Error> {
     Ok(())
 }
 
-/// Version 18: permission grants.
+/// Version 18: permission grants. Superseded by v19, which drops the table;
+/// kept so the version sequence stays intact.
 ///
 /// One row per "Always allow" the owner clicked: this agent may use this
 /// tool, and for a shell call only commands with this prefix, without being
@@ -1032,6 +1038,62 @@ fn migrate_v18(conn: &Connection) -> Result<(), rusqlite::Error> {
         "INSERT OR IGNORE INTO migrations (version, applied_at, description) \
          VALUES (18, datetime('now'), 'Permission grants: remembered Always allow answers')",
         [],
+    )?;
+    Ok(())
+}
+
+/// How many global "Always allow" grants v19 removed in this process, or -1
+/// when none were removed or the number was already taken. The kernel reads
+/// it once at boot to record the removal in the audit log.
+static DROPPED_GLOBAL_GRANTS: AtomicI64 = AtomicI64::new(-1);
+
+/// The number of global grants v19 removed since the last call, if any.
+/// Returns `Some` once: later calls return `None` until v19 runs again.
+pub fn take_dropped_global_grants() -> Option<i64> {
+    let n = DROPPED_GLOBAL_GRANTS.swap(-1, Ordering::SeqCst);
+    (n > 0).then_some(n)
+}
+
+/// Version 19: drop the global "Always allow" grants.
+///
+/// "Always allow" used to be stored here per agent and tool with no
+/// conversation and no expiry, so it outlived every conversation and every
+/// restart. The owner asked for allowances that last one conversation only;
+/// those are now held in memory by the kernel's approval manager and are
+/// never written to disk. Every stored grant is removed: from now on each of
+/// those calls is asked about again, once per conversation.
+///
+/// Every step is guarded, so re-running it is harmless.
+fn migrate_v19(conn: &Connection) -> Result<(), rusqlite::Error> {
+    let table_exists: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='permission_grants'",
+        [],
+        |r| r.get(0),
+    )?;
+    let count: i64 = if table_exists > 0 {
+        conn.query_row("SELECT count(*) FROM permission_grants", [], |r| r.get(0))?
+    } else {
+        0
+    };
+    if count > 0 {
+        tracing::warn!(
+            count,
+            "Removing global \"Always allow\" grants: allowances now last one conversation only"
+        );
+        DROPPED_GLOBAL_GRANTS.store(count, Ordering::SeqCst);
+    }
+    conn.execute_batch(
+        "
+        DROP INDEX IF EXISTS idx_grants_agent_tool;
+        DROP TABLE IF EXISTS permission_grants;
+        ",
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO migrations (version, applied_at, description) \
+         VALUES (19, datetime('now'), ?1)",
+        [format!(
+            "Drop global Always allow grants ({count} removed); allowances are now per conversation, in memory only"
+        )],
     )?;
     Ok(())
 }
@@ -1102,16 +1164,51 @@ mod tests {
         assert!(column_exists(&conn, "task_queue", "last_error"));
     }
 
-    /// v18 adds the grant table, and an install that was already at v16
-    /// gets it too.
+    fn table_exists(conn: &Connection, table: &str) -> bool {
+        conn.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1",
+            [table],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+            > 0
+    }
+
+    /// v19 removes the global grants an install at v18 had stored, and
+    /// records how many.
     #[test]
-    fn v18_adds_permission_grants() {
+    fn v19_drops_the_global_grants() {
         let conn = Connection::open_in_memory().unwrap();
         run_migrations(&conn).unwrap();
-        conn.execute_batch("DROP TABLE permission_grants").unwrap();
-        conn.pragma_update(None, "user_version", 16).unwrap();
+        assert!(!table_exists(&conn, "permission_grants"));
+
+        // An install at v18 with two stored grants.
+        conn.pragma_update(None, "user_version", 17).unwrap();
+        conn.execute("DELETE FROM migrations WHERE version >= 18", [])
+            .unwrap();
+        migrate_v18(&conn).unwrap();
+        conn.pragma_update(None, "user_version", 18).unwrap();
+        conn.execute_batch(
+            "INSERT INTO permission_grants (id, agent_id, tool_name, command_prefix, created_at) \
+             VALUES ('g1', 'a', 'shell_exec', 'git log', '2026-01-01'), \
+                    ('g2', 'a', 'web_fetch', '', '2026-01-01');",
+        )
+        .unwrap();
+
         run_migrations(&conn).unwrap();
-        assert!(column_exists(&conn, "permission_grants", "command_prefix"));
+        assert!(!table_exists(&conn, "permission_grants"));
+        let description: String = conn
+            .query_row(
+                "SELECT description FROM migrations WHERE version = 19",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(description.contains("2 removed"), "{description}");
+        let version: u32 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 19);
     }
 
     /// Running migrations twice must not fail. Without this, the fix above

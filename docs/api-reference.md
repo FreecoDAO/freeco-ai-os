@@ -1807,14 +1807,21 @@ Trigger LLM-based session compaction. The agent's conversation is summarized by 
 
 ### POST /api/agents/{id}/stop
 
-Cancel the agent's current LLM run. Aborts any in-progress generation.
+Stop the agent: cancel its current run and pause it. Nothing is deleted; a
+message or `POST /api/agents/{id}/resume` wakes it. For an agent owned by a
+hand, the hand is paused (not deactivated), and the response carries
+`"hand_paused": true`.
 
 **Response** `200 OK`:
 
 ```json
 {
-  "status": "stopped",
-  "message": "Agent run cancelled"
+  "status": "ok",
+  "message": "Paused. Send a message or press Resume to continue.",
+  "paused": true,
+  "agent": "researcher",
+  "agent_id": "a1b2c3d4-...",
+  "state": "Suspended"
 }
 ```
 
@@ -2382,7 +2389,7 @@ The `Retry-After` header indicates the window duration in seconds.
 | POST | `/api/dispatch` | Which conversation a popup message belongs in (`here`, `session`, `new_task`, `propose`) |
 | POST | `/api/transcribe` | Words in an audio body (`Content-Type: audio/*`, max 16 MB); nothing stored |
 | POST | `/api/agents/{id}/session/compact` | LLM-based compaction |
-| POST | `/api/agents/{id}/stop` | Cancel current run |
+| POST | `/api/agents/{id}/stop` | Cancel current run and pause the agent (never deletes) |
 | PUT | `/api/agents/{id}/model` | Switch model |
 | **Workflows** | | |
 | GET | `/api/workflows` | List workflows |

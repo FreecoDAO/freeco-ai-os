@@ -55,6 +55,8 @@ const CHANNEL_COMMAND_SPECS: &[ChatCommandSpec] = &[
     ChatCommandSpec { name: "approvals", desc: "List pending approvals", help: "/approvals - list pending approvals", section: "Automation" },
     ChatCommandSpec { name: "approve", desc: "Approve request", help: "/approve <id> - approve a request", section: "Automation" },
     ChatCommandSpec { name: "reject", desc: "Reject request", help: "/reject <id> - reject a request", section: "Automation" },
+    ChatCommandSpec { name: "allowances", desc: "List conversation allowances", help: "/allowances - list what is allowed for a conversation", section: "Automation" },
+    ChatCommandSpec { name: "revoke", desc: "Revoke an allowance", help: "/revoke <id>|all - revoke one allowance, or all of them", section: "Automation" },
     ChatCommandSpec { name: "budget", desc: "Show spending limits and costs", help: "/budget - show spending limits and current costs", section: "Monitoring" },
     ChatCommandSpec { name: "peers", desc: "Show OFP peer network status", help: "/peers - show OFP peer network status", section: "Monitoring" },
     ChatCommandSpec { name: "a2a", desc: "List discovered external A2A agents", help: "/a2a - list discovered external A2A agents", section: "Monitoring" },
@@ -366,6 +368,16 @@ pub trait ChannelBridgeHandle: Send + Sync {
     /// Approve or reject a pending approval by UUID prefix.
     async fn resolve_approval_text(&self, _id_prefix: &str, _approve: bool) -> String {
         "Approvals not available.".to_string()
+    }
+
+    /// List the live "Allow for this conversation" allowances as text.
+    async fn list_allowances_text(&self) -> String {
+        "No allowances.".to_string()
+    }
+
+    /// Revoke one allowance by id prefix, or every allowance with `all`.
+    async fn revoke_allowance_text(&self, _id_prefix_or_all: &str) -> String {
+        "Allowances not available.".to_string()
     }
 
     // ── Budget, Network, A2A ──
@@ -2265,6 +2277,14 @@ async fn handle_command(
                 handle.resolve_approval_text(&args[0], false).await
             }
         }
+        "allowances" => handle.list_allowances_text().await,
+        "revoke" => {
+            if args.is_empty() {
+                "Usage: /revoke <id-prefix> or /revoke all".to_string()
+            } else {
+                handle.revoke_allowance_text(&args[0]).await
+            }
+        }
 
         // ── Budget, Network, A2A ──
         "budget" => handle.budget_text().await,
@@ -2928,6 +2948,9 @@ mod tests {
         async fn resolve_approval_text(&self, _id: &str, _approve: bool) -> String {
             "APPROVED".to_string()
         }
+        async fn revoke_allowance_text(&self, _id: &str) -> String {
+            "REVOKED".to_string()
+        }
     }
 
     #[tokio::test]
@@ -2941,6 +2964,8 @@ mod tests {
         };
         for (cmd, args) in [
             ("approve", vec!["abc".to_string()]),
+            ("allowances", vec![]),
+            ("revoke", vec!["all".to_string()]),
             ("model", vec!["gpt".to_string()]),
             ("new", vec![]),
             ("schedule", vec!["add".to_string()]),

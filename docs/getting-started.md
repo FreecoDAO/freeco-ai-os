@@ -171,9 +171,18 @@ This checks that your config exists, API keys are set, and the toolchain is avai
 
 ## Spawn Your First Agent
 
+### The main agent
+
+A fresh installation starts exactly one agent, the **FreEco.AI Ethical Concierge &
+Assistant**. It creates, pauses, wakes and removes the other agents, hands them work
+and checks the results, and sets up run schedules such as a periodic security
+self-check. No templates are started for you: `freeco-ai init` no longer copies them
+into `~/.freeco-ai/agents/`, because every manifest there starts at boot.
+
 ### Using a Built-in Template
 
-FreEco.ai ships with 30 agent templates. Spawn the hello-world agent:
+FreEco.ai ships with agent templates (`freeco-ai agent new`, or the templates API).
+Spawn the hello-world agent:
 
 ```bash
 freeco-ai agent spawn agents/hello-world/agent.toml

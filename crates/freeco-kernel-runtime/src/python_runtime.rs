@@ -147,6 +147,8 @@ pub async fn run_python_agent(
 
     // Spawn the Python process
     let mut cmd = Command::new(&config.interpreter);
+    // A cancelled run (emergency stop, agent stop) kills the interpreter.
+    cmd.kill_on_drop(true);
     cmd.arg(script_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

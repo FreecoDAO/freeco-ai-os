@@ -1,4 +1,4 @@
-<body x-data="app" :data-theme="theme">
+<body x-data="app" :data-theme="theme" @freeco-navigate.window="navigate($event.detail)">
 
 <!-- Command Palette (Ctrl/Cmd+K) -->
 <div x-show="$store.app.paletteOpen" x-cloak
@@ -46,18 +46,23 @@
   <path d="M0 352 C 240 344, 480 360, 720 350 S 1200 346, 1440 354 L1440 358 L0 358 Z" style="fill:var(--shore)"/>
 </svg>
 
-<!-- Available on every page: pauses all agent dispatch until explicitly released.
-     Octagonal like a road STOP sign, same footprint as the Freeco button, so it
-     reads instantly and never covers the chat input. -->
+<!-- Available on every page: halts the whole system (every run, model call,
+     tool, schedule and trigger) until the owner explicitly resumes it. Sized
+     to read instantly and never cover the chat input. -->
+<div class="freeco-estop-banner" x-show="$store.app.frozen" x-cloak role="alert" aria-live="assertive">
+  <strong>EMERGENCY STOP ENGAGED</strong>
+  <span>Everything is halted. Nothing runs until you resume<span x-show="$store.app.frozenSince" x-text="' (stopped ' + new Date($store.app.frozenSince).toLocaleString() + ')'"></span>.</span>
+  <button class="btn btn-sm" :disabled="$store.app.freezeBusy" @click="$store.app.releaseEmergencyStop()">Resume…</button>
+</div>
 <button
   class="freeco-estop"
   :class="{ 'freeco-estop-on': $store.app.frozen }"
   :disabled="$store.app.freezeBusy"
   @click="$store.app.toggleEmergencyFreeze()"
-  :aria-label="$store.app.frozen ? 'Release emergency stop' : 'Engage emergency stop'"
-  :title="$store.app.frozen ? 'Agents paused — click to resume' : 'Pause all agents immediately'"
+  :aria-label="$store.app.frozen ? 'Emergency stop engaged. Resume the system' : 'Emergency stop: halt everything now'"
+  :title="$store.app.frozen ? 'Everything is stopped. Click to resume (asks first)' : 'Stop everything immediately'"
 >
-  <span x-text="$store.app.frozen ? 'GO' : 'STOP'"></span>
+  <span x-text="$store.app.frozen ? 'RESUME' : 'STOP'"></span>
 </button>
 
 <!-- Auth Prompt (API Key or Username/Password) -->
@@ -2229,9 +2234,9 @@
                   </div>
                   <div class="freeco-approval-btns">
                     <button class="fa-once" @click="answerApproval(a.id || a.request_id, 'once')">Allow once</button>
-                    <button class="fa-always" x-show="a.rememberable !== false" @click="answerApproval(a.id || a.request_id, 'always')">Allow always</button>
+                    <button class="fa-always" x-show="a.rememberable === true" title="Allow this in this conversation only. Ends when the conversation ends, after 12 hours, or when FreEco restarts. Revoke any time in Settings &gt; Approvals." @click="answerApproval(a.id || a.request_id, 'session')">Allow for this conversation</button>
                     <button class="fa-deny" @click="answerApproval(a.id || a.request_id, 'deny')">Deny</button>
-                    <button class="fa-pause" @click="answerApproval(a.id || a.request_id, 'pause')">Pause</button>
+                    <button class="fa-pause" title="Stop the whole system now. Every waiting request, this one included, is denied. Nothing runs until you resume." @click="answerApproval(a.id || a.request_id, 'stop')">Emergency STOP</button>
                   </div>
                 </div>
               </template>
@@ -5488,7 +5493,7 @@ args = ["-y", "@modelcontextprotocol/server-filesystem", "/path"]</pre>
     <template x-if="page === 'settings'">
       <div x-data="settingsPage">
         <div class="page-header"><h2>Settings</h2></div>
-        <div class="page-body" x-init="loadSettings(); if (window.__freecoSettingsTab) { tab = window.__freecoSettingsTab; window.__freecoSettingsTab = null; if (tab === 'services') loadServices(); if (tab === 'integrations') loadIntegrations(); if (tab === 'people') loadUsers(); if (tab === 'approvals') loadGrants(); }">
+        <div class="page-body" x-init="loadSettings()">
           <div x-show="loading" class="loading-state"><div class="spinner"></div><span>Loading settings...</span></div>
           <div x-show="!loading && loadError" class="error-state">
             <span class="error-icon">!</span>
@@ -5516,34 +5521,44 @@ args = ["-y", "@modelcontextprotocol/server-filesystem", "/path"]</pre>
             <div class="tab tab-secondary" role="tab" :class="{ active: tab === 'migration' }" @click="tab = 'migration'">Migration</div>
           </div>
 
-          <!-- Approvals tab: remembered "Always allow" answers -->
+          <!-- Approvals tab: "Allow for this conversation" answers, revocable -->
           <div x-show="tab === 'approvals'">
             <div class="card mb-4">
-              <div class="card-header">Always allowed</div>
+              <div class="card-header" style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                <span>Allowed in active conversations</span>
+                <span style="display:flex;gap:6px">
+                  <button class="btn btn-ghost btn-sm" @click="loadGrants()" title="Reload the list">Refresh</button>
+                  <button class="btn btn-ghost btn-sm" x-show="grants.length" @click="revokeAllGrants()" title="Withdraw every allowance: every gated action asks first again" style="color:var(--error)">Revoke all</button>
+                </span>
+              </div>
               <p style="font-size:13px;color:var(--text-dim);margin:6px 0 14px">
-                Each row is an "Always allow" you chose. That agent can make that call again without asking.
+                Each row is an "Allow for this conversation" you chose. That agent can make that call again without asking, in that conversation only.
+                An allowance ends when its conversation ends, when the agent is stopped, after 12 hours, or when FreEco restarts. Nothing is ever allowed for every conversation.
                 For commands it covers only the start of the command shown, so <code>git log</code> does not allow <code>git push</code>.
                 Read-only commands such as <code>ls</code>, <code>cat</code> and <code>grep</code> do not ask. A recursive search still asks.
-                Deleting, raising privileges, the network, secrets and skill installs always ask and are never remembered.
+                Deleting, sending messages, raising privileges, the network, secrets and skill installs always ask and are never remembered.
                 Revoke a row and the next call asks again.
               </p>
               <div x-show="grantsLoadError" class="text-xs" style="color:var(--error);margin-bottom:10px" x-text="grantsLoadError"></div>
               <table class="data-table" x-show="!grantsLoadError" style="width:100%">
-                <thead><tr><th>Agent</th><th>Tool</th><th>Command starts with</th><th>Since</th><th></th></tr></thead>
+                <thead><tr><th>Agent</th><th>Conversation</th><th>Tool</th><th>Command starts with</th><th>Since</th><th>Expires</th><th></th></tr></thead>
                 <tbody>
                   <template x-for="g in grants" :key="g.id">
                     <tr>
                       <td x-text="g.agent_name || g.agent_id"></td>
+                      <td class="text-xs"><span x-text="g.session_label || ('…' + String(g.session_id || '').slice(-8))" :title="g.session_id"></span></td>
                       <td><code x-text="g.tool_name"></code></td>
                       <td class="text-xs"><code x-show="g.command_prefix" x-text="g.command_prefix"></code><span x-show="!g.command_prefix" class="text-dim">any use of this tool</span></td>
                       <td class="text-xs text-dim" x-text="formatGrantDate(g.created_at)"></td>
-                      <td style="text-align:right">
+                      <td class="text-xs text-dim" x-text="formatGrantDate(g.expires_at)"></td>
+                      <td style="text-align:right;white-space:nowrap">
                         <button class="btn btn-ghost btn-sm" @click="revokeGrant(g)" title="Ask again next time" style="color:var(--error)">Revoke</button>
+                        <button class="btn btn-ghost btn-sm" @click="revokeSessionGrants(g)" title="Withdraw everything allowed in this conversation" style="color:var(--error)">Revoke all for this conversation</button>
                       </td>
                     </tr>
                   </template>
                   <tr x-show="!grants.length">
-                    <td colspan="5" class="text-xs text-dim" style="padding:10px 0">Nothing is always allowed yet. Choose "Always allow" on a request to add one.</td>
+                    <td colspan="7" class="text-xs text-dim" style="padding:10px 0">Nothing is allowed right now. Choose "Allow for this conversation" on a request to add one.</td>
                   </tr>
                 </tbody>
               </table>
@@ -8228,371 +8243,6 @@ args = ["-y", "@modelcontextprotocol/server-filesystem", "/path"]</pre>
     </template>
 
   </main>
-</div>
-
-<!-- Freeco Assistant — global concierge widget, present on every page -->
-<div x-data="freecoAssistant" x-init="init(); restoreGeometry()" @resize.window="restoreGeometry()" @freeco-navigate.window="navigate($event.detail)" @freeco-open.window="if(!open) toggle()" @freeco-prefill.window="input = $event.detail; $nextTick(function(){ var el=document.getElementById('freeco-input'); if(el) el.focus(); })" class="freeco-dock">
-  <!-- Panel -->
-  <div class="freeco-panel" :class="{ 'freeco-fullscreen': fullscreen }" x-show="open" x-cloak :style="panelStyle()" x-transition.origin.bottom.right>
-    <div class="freeco-panel-header" @mousedown="startDrag($event)" style="cursor:move" title="Drag to move">
-      <div class="freeco-brand">
-        <span class="freeco-avatar"><img src="/logo.png" alt="Freeco" class="freeco-avatar-img"></span>
-        <div>
-          <div class="freeco-title">Freeco</div>
-          <div class="freeco-sub">Ethical Executive AI Assistant</div>
-        </div>
-      </div>
-      <div style="display:flex;align-items:center;gap:4px" @mousedown.stop>
-        <button class="freeco-x" @click="voiceOut ? (speaking ? stopSpeaking() : toggleVoiceOut()) : toggleVoiceOut()"
-                :title="voiceOut ? (speaking ? 'Stop speaking' : 'Voice on — click to mute') : 'Voice off — click to let Freeco speak'"
-                :aria-label="voiceOut ? 'Mute Freeco voice' : 'Enable Freeco voice'" style="font-size:16px">
-          <span x-show="voiceOut">&#128266;</span>
-          <span x-show="!voiceOut" x-cloak>&#128263;</span>
-        </button>
-        <button class="freeco-x" @click="showVoiceMenu = !showVoiceMenu; if (showVoiceMenu) refreshVoiceList()" title="Choose Freeco's voice" aria-label="Choose voice" style="font-size:13px">&#9835;</button>
-        <!-- Triggers for the history and model panels. Without these the
-             panels exist but are unreachable, which is the same as not
-             having built them. -->
-        <button class="freeco-x" @click="newChat()" title="New conversation" aria-label="New conversation">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-        </button>
-        <button class="freeco-x" @click="toggleHistory()" title="Conversations" aria-label="Conversation history">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
-        </button>
-        <!-- Filter the open conversation. Long threads are unnavigable
-             without it, and scrolling to find one line is not a search. -->
-        <input class="freeco-search" type="search" x-model="msgSearch"
-               x-show="messages.length > 4" placeholder="Search this chat"
-               aria-label="Search this conversation">
-        <button class="freeco-x" @click="exportChat()" x-show="messages.length"
-                title="Export as Markdown" aria-label="Export conversation">&#8595;</button>
-        <button class="freeco-x" @click="toggleModels()" title="Model" aria-label="Choose model">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2 2 7l10 5 10-5-10-5Z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg>
-        </button>
-        <button class="freeco-x" @click="toggleFullscreen()" :title="fullscreen ? 'Exit full screen' : 'Full screen'" aria-label="Toggle full screen">
-          <svg x-show="!fullscreen" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/></svg>
-          <svg x-show="fullscreen" x-cloak width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3m13-5h-3a2 2 0 0 0-2 2v3"/></svg>
-        </button>
-        <button class="freeco-x" @click="stopSpeaking(); open = false" title="Close" aria-label="Close assistant">&times;</button>
-      </div>
-    </div>
-
-    <!-- Voice picker: hear a sample before choosing -->
-    <div class="freeco-voice-menu" x-show="showVoiceMenu" x-cloak @click.outside="showVoiceMenu = false">
-      <div class="freeco-voice-head">Freeco's voice <span x-text="voiceName ? '— ' + voiceName : ''"></span></div>
-      <div class="freeco-voice-list">
-        <template x-for="v in voiceList" :key="v.name">
-          <div class="freeco-voice-row" :class="{ 'freeco-voice-on': v.name === voiceName, 'freeco-voice-blocked': v.cloud && !allowCloudVoices }">
-            <span class="freeco-voice-name" x-text="v.name"></span>
-            <span class="freeco-voice-nat" x-show="v.natural" title="Neural voice that runs on this device — nothing is sent anywhere">on device</span>
-            <span class="freeco-voice-cloud" x-show="v.cloud" title="PRIVACY RISK: everything Freeco says is transmitted to a third-party server to be spoken">&#9888; sends your text away</span>
-            <span class="freeco-voice-lang" x-text="v.lang"></span>
-            <button @click.stop="previewVoice(v.name)" title="Hear a sample" :disabled="v.cloud && !allowCloudVoices">&#9654;</button>
-            <button @click.stop="chooseVoice(v.name)" :title="v.cloud && !allowCloudVoices ? 'Blocked: this voice transmits your text' : 'Use this voice'" x-text="v.cloud && !allowCloudVoices ? 'Blocked' : 'Use'"></button>
-          </div>
-        </template>
-        <div x-show="!voiceList.length" class="text-xs text-dim" style="padding:8px">
-          No voices found. Your browser or OS provides these; try Chrome or Edge.
-        </div>
-        <div x-show="voiceList.length && !hasNatural" class="freeco-voice-tip">
-          These are the classic robotic voices. Windows has far more human-sounding
-          <strong>natural</strong> voices that run <strong>entirely on this device</strong> —
-          install them in <em>Settings → Accessibility → Narrator → Add natural voices</em>,
-          then reopen this menu. Nothing you say or hear leaves your machine with those.
-        </div>
-        <div class="freeco-voice-tip" style="border-top:1px solid var(--border-subtle)">
-          <strong>&#9888; Cloud voices are blocked.</strong> They synthesise speech on someone
-          else's server, so every word Freeco says — names, finances, health, plans — is
-          transmitted off this machine. Voices marked <strong>on device</strong> never send anything.
-          <div style="margin-top:6px">
-            Want better-sounding speech without giving anything away? Install a
-            <strong>local neural voice</strong>: Windows natural voices (above), or run
-            <strong>Piper</strong> / <strong>dograh</strong> inside FreEco's sandboxed Linux
-            container — high quality, fully offline.
-          </div>
-          <button class="freeco-unlock" x-show="!allowCloudVoices" @click="unlockCloudVoices()">
-            I accept the risk — allow cloud voices
-          </button>
-          <div x-show="allowCloudVoices" x-cloak style="margin-top:6px;color:var(--error)">
-            Cloud voices are enabled for this session. Your speech text leaves the machine.
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Model picker. Tasks are not uniform: most turns are fine on a cheap
-         fast model and only some need the expensive one. Buried in agent
-         settings, that choice never gets made and every message costs what
-         the default costs. -->
-    <div class="freeco-models" x-show="showModels" x-cloak @click.outside="showModels = false">
-      <div class="freeco-history-head">
-        <span style="font-size:12px;color:var(--text-dim)">Model for this agent</span>
-      </div>
-      <div class="freeco-history-list">
-        <template x-for="m in models" :key="m.id">
-          <button class="freeco-history-open" @click="chooseModel(m)"
-                  :style="m.id === currentModel ? 'font-weight:600' : ''">
-            <span x-text="m.label"></span>
-            <small class="text-dim" x-text="m.provider"></small>
-          </button>
-        </template>
-        <div x-show="!models.length" class="text-dim" style="padding:10px;font-size:12px">
-          No catalogue available - your configured model is still in use.
-        </div>
-      </div>
-    </div>
-
-    <!-- Conversation history. Preserving chat history in the database is only
-         half the job; without a way back to it, preserved and deleted look
-         the same to the user. -->
-    <div class="freeco-history" x-show="showHistory" x-cloak @click.outside="showHistory = false">
-      <div class="freeco-history-head">
-        <input class="form-input" style="flex:1;font-size:12px" x-model="sessionSearch"
-               placeholder="Search conversations...">
-        <button class="btn btn-ghost btn-sm" @click="newChat()" title="Start a new conversation">New</button>
-      </div>
-      <div class="freeco-history-list">
-        <template x-for="s in filteredSessions" :key="s.id">
-          <div class="freeco-history-item">
-            <button class="freeco-history-open" @click="openSession(s.id)">
-              <span x-text="s.label || 'Untitled conversation'"></span>
-              <small class="text-dim" x-text="(s.updated_at || '').slice(0,16).replace('T',' ')"></small>
-            </button>
-            <button class="btn btn-ghost btn-sm" @click.stop="renameSession(s.id, s.label)"
-                    title="Rename">Rename</button>
-          </div>
-        </template>
-        <div x-show="!filteredSessions.length" class="text-dim" style="padding:10px;font-size:12px">
-          No conversations yet.
-        </div>
-      </div>
-      <div class="freeco-history-foot">
-        <button class="btn btn-ghost btn-sm" @click="copyConversation()">Copy this chat</button>
-        <button class="btn btn-ghost btn-sm" @click="exportConversation()">Export .md</button>
-      </div>
-    </div>
-
-    <!-- Live progress: what Freeco is doing right now, and a way to stop it -->
-    <div class="freeco-steps-bar" x-show="sending" x-cloak>
-      <button class="freeco-steps-toggle" @click="showSteps = !showSteps">
-        <span x-text="showSteps ? '▾' : '▸'"></span>
-        <span x-text="steps.length ? steps[steps.length-1].text : 'working…'"></span>
-      </button>
-      <button class="freeco-stop" @click="stopRun()" title="Stop this task">Stop</button>
-    </div>
-    <div class="freeco-steps" id="freeco-steps" x-show="sending && showSteps && steps.length" x-cloak>
-      <template x-for="(s, i) in steps" :key="i">
-        <div class="freeco-step" :class="'freeco-step-' + s.kind" x-text="s.text"></div>
-      </template>
-    </div>
-
-    <!-- Speech controls — appear while Freeco is speaking -->
-    <div class="freeco-speech-bar" x-show="speaking || paused" x-cloak>
-      <span class="freeco-speaking-dot" x-show="speaking && !paused"></span>
-      <span x-text="paused ? 'Paused' : 'Speaking…'"></span>
-      <button class="freeco-speech-btn" x-show="!paused" @click="pauseSpeaking()" title="Pause">❚❚</button>
-      <button class="freeco-speech-btn" x-show="paused" @click="resumeSpeaking()" title="Resume">▶</button>
-      <button class="freeco-speech-btn" @click="stopSpeaking()" title="Stop">■</button>
-    </div>
-
-    <div class="freeco-thread" id="freeco-thread">
-      <template x-for="m in visibleMessages" :key="m.id">
-        <div class="freeco-msg" :class="'freeco-msg-' + m.role">
-          <div class="freeco-bubble" x-html="m.html"></div>
-          <!-- Hidden until hover so they never compete with the message, but
-               always in the same place when wanted. -->
-          <div class="freeco-msg-actions" x-show="!m.thinking">
-            <button class="freeco-msg-act" @click="copyMessage(m)"
-                    x-text="copiedId === m.id ? 'Copied' : 'Copy'"></button>
-            <button class="freeco-msg-act" x-show="m.role === 'user'" @click="editMessage(m)"
-                    :disabled="sending">Edit</button>
-            <button class="freeco-msg-act" x-show="m.role !== 'user'" @click="retryFrom(m)"
-                    :disabled="sending">Retry</button>
-          </div>
-        </div>
-      </template>
-      <!-- First-run: no agents yet -->
-      <div x-show="noAgents && messages.length <= 1" class="freeco-hint">
-        You have no agents yet. <a href="#" @click.prevent="navigate('agents'); open=false">Create your first agent</a> and I’ll guide the rest.
-      </div>
-    </div>
-
-    <!-- Quick-setup shortcuts -->
-    <div class="freeco-topics" x-show="messages.length <= 1">
-      <template x-for="t in topics" :key="t.id">
-        <button class="freeco-chip" @click="quick(t)">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path :d="t.icon"/></svg>
-          <span x-text="t.label"></span>
-        </button>
-      </template>
-    </div>
-
-    <!-- Permission requests answered right here, not on another page -->
-    <template x-for="a in approvals" :key="a.id || a.request_id">
-      <div class="freeco-approval">
-        <div class="freeco-approval-txt">
-          <strong>Permission needed</strong>
-          <!-- Why, then what, then the command. The raw command was all this
-               showed, which asks the user to approve something the interface
-               never explained. -->
-          <div x-show="a.aim" class="freeco-approval-aim" x-text="a.aim" style="font-weight:600;margin-bottom:4px"></div>
-          <div x-show="a.consequences" class="text-xs text-dim" style="margin-bottom:6px" x-text="'If you allow it: ' + a.consequences"></div>
-          <div x-show="a.reversible === false" class="text-xs" style="color:var(--danger);margin-bottom:6px">This cannot be undone.</div>
-          <div class="text-xs text-dim" style="font-family:monospace;word-break:break-all"
-               x-text="a.summary || a.action || a.description || 'An agent wants to do something that needs your approval.'"></div>
-          <div class="freeco-approval-meta" x-show="a.agent_name || a.tool" x-text="(a.agent_name || '') + (a.tool ? ' · ' + a.tool : '')"></div>
-        </div>
-        <div class="freeco-approval-btns">
-          <button class="fa-once" @click="answerApproval(a.id || a.request_id, 'once')">Allow once</button>
-          <button class="fa-always" x-show="a.rememberable !== false" @click="answerApproval(a.id || a.request_id, 'always')">Allow always</button>
-          <button class="fa-deny" @click="answerApproval(a.id || a.request_id, 'deny')">Deny</button>
-          <button class="fa-pause" @click="answerApproval(a.id || a.request_id, 'pause')">Pause</button>
-        </div>
-      </div>
-    </template>
-
-    <!-- Voice transcript waiting for review — catches mishearings before they run -->
-    <div class="freeco-review" x-show="awaitingConfirm" x-cloak>
-      Heard you — check the text below, edit if wrong, then press Enter.
-    </div>
-
-    <!-- Queued attachments -->
-    <div class="freeco-att-chips" x-show="attachments.length || attaching" x-cloak>
-      <span x-show="attaching" class="text-xs text-dim">attaching…</span>
-      <template x-for="a in attachments" :key="a.name">
-        <span class="freeco-att-chip">📎 <span x-text="a.name"></span>
-          <button @click="removeAttachment(a.name)" title="Remove">&times;</button>
-        </span>
-      </template>
-    </div>
-
-    <!-- Where should this go?
-         Shown only when there is a real alternative: a conversation that
-         already covers the subject, or a task unrelated to this thread. A
-         plain follow-up is delivered without asking. Nothing is sent, and no
-         project or company is created, until one of these is clicked. -->
-    <div x-show="pendingRoute" x-cloak class="freeco-route-card"
-         style="margin:0 10px 8px;padding:10px;border:1px solid var(--border);border-radius:10px;background:var(--bg-elev, var(--bg))">
-      <div class="text-xs text-dim" style="margin-bottom:8px">
-        Where should this go?
-        <span x-show="pendingRoute && pendingRoute.reason" x-text="pendingRoute ? ' ' + pendingRoute.reason : ''"></span>
-      </div>
-      <div style="display:flex;flex-direction:column;gap:6px">
-        <template x-for="c in (pendingRoute ? pendingRoute.candidates : [])" :key="c.agent_id">
-          <button class="btn btn-sm" style="text-align:left;width:100%"
-                  @click="routeToThread(c)">
-            <span>→ <strong x-text="c.label || 'existing conversation'"></strong></span>
-            <span class="text-dim" x-text="' — ' + (c.agent_name || '') + ' · ' + (c.message_count || 0) + ' messages'"></span>
-          </button>
-        </template>
-        <button x-show="pendingRoute && pendingRoute.newTask" class="btn btn-sm" style="text-align:left;width:100%"
-                @click="routeNewTask()">
-          <span>＋ New task: <strong x-text="pendingRoute ? (pendingRoute.title || 'untitled') : ''"></strong></span>
-        </button>
-        <button class="btn btn-sm" style="text-align:left;width:100%" @click="routeNewProject()">
-          <span>📁 New project…</span>
-        </button>
-        <button class="btn btn-sm" style="text-align:left;width:100%" @click="routeNewCompany()">
-          <span>🏢 New company…</span>
-        </button>
-        <button class="btn btn-sm" style="text-align:left;width:100%" @click="routeNewTeam()">
-          <span>👥 New team…</span>
-        </button>
-        <button class="btn btn-sm" style="text-align:left;width:100%" @click="routeNewHand()">
-          <span>✋ New hand (automation)…</span>
-        </button>
-        <div style="display:flex;gap:6px">
-          <button class="btn btn-sm" style="flex:1" @click="routeHere()">Continue here</button>
-          <button class="btn btn-ghost btn-sm" @click="routeCancel()">Cancel</button>
-        </div>
-      </div>
-    </div>
-
-    <div class="freeco-input-row">
-      <!-- Attach ( + ) menu: file, folder, photo -->
-      <div style="position:relative">
-        <button class="freeco-mic" @click="showAttach = !showAttach" title="Attach" aria-label="Attach a file, folder, or photo">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-        </button>
-        <div class="freeco-attach-menu" x-show="showAttach" x-cloak @click.outside="showAttach = false">
-          <button @click="pickFile()"><span>📄</span> Attach file</button>
-          <button @click="pickFolder()"><span>📁</span> Attach folder</button>
-          <button @click="takePhoto()"><span>📷</span> Take / choose photo</button>
-        </div>
-      </div>
-      <!-- Take this somewhere else: drag onto another app, device or page, or
-           copy it. Drag carries a link, an HTML anchor and a shell command at
-           once; the destination keeps whichever it understands. -->
-      <div class="freeco-share-row" style="display:flex;gap:4px;align-items:center;flex-shrink:0">
-        <span draggable="true" @dragstart="onActionDrag($event, 'ask')" @click="copyAction('ask')"
-              title="Drag to another app, or click to copy a link that opens FreEco.ai with this text"
-              style="cursor:grab;font-size:11px;padding:2px 6px;border:1px solid var(--border);border-radius:6px;user-select:none">Ask</span>
-        <span draggable="true" @dragstart="onActionDrag($event, 'translate')" @click="copyAction('translate')"
-              title="Drag or click to copy a translate-this link"
-              style="cursor:grab;font-size:11px;padding:2px 6px;border:1px solid var(--border);border-radius:6px;user-select:none">Translate</span>
-        <span draggable="true" @dragstart="onActionDrag($event, 'shell')" @click="copyAction('shell')"
-              title="Drag or click to copy a shell command that sends this to the agent"
-              style="cursor:grab;font-size:11px;padding:2px 6px;border:1px solid var(--border);border-radius:6px;user-select:none">Shell</span>
-      </div>
-      <textarea id="freeco-input" class="freeco-input" :class="{ 'freeco-input-review': awaitingConfirm }" rows="1" x-model="input" @keydown="onKey($event)"
-        :placeholder="recording ? ('Listening… ' + voiceTime()) : 'Ask Freeco to set something up…'"></textarea>
-      <button class="freeco-mic" :class="{ 'freeco-mic-on': recording }" @mousedown="startVoice()" @mouseup="stopVoice()" @mouseleave="if(recording) stopVoice()" title="Hold to talk" aria-label="Hold to talk">
-        <svg x-show="!recording" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
-        <span x-show="recording" class="freeco-rec-dot"></span>
-      </button>
-      <button class="freeco-send" @click="send()" :disabled="!input.trim() && !attachments.length" :title="sending ? 'Queue this message' : 'Send'" aria-label="Send">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg>
-      </button>
-    </div>
-
-    <!-- Which model is answering, and how to change it.
-         The list was already being fetched into `models` and never rendered,
-         so the only way to switch the assistant's model was to leave the chat
-         and find it on another page. -->
-    <!-- A searchable list: the plain dropdown held hundreds of bare names
-         and could not be searched. -->
-    <div class="freeco-model-row" style="position:relative">
-      <button type="button" class="freeco-model-select" style="text-align:left;cursor:pointer" @click="openModelPanel()"
-              :title="'Model answering in this chat: ' + (currentModel || 'default')" aria-label="Model"
-              aria-haspopup="listbox" :aria-expanded="modelPanel ? 'true' : 'false'">
-        <span x-text="currentModelLabel()"></span> ▾
-      </button>
-      <span class="freeco-model-note" x-show="modelNote" x-cloak x-text="modelNote"></span>
-      <div x-show="modelPanel" x-cloak @click.outside="modelPanel = false"
-           style="position:absolute;bottom:100%;left:0;right:0;z-index:50;background:var(--surface);border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.25);max-height:320px;display:flex;flex-direction:column">
-        <input id="freeco-model-search" class="form-input" style="margin:6px;font-size:12px" x-model="modelQuery"
-               aria-label="Search models"
-               placeholder="Search models — name, provider, version…" @keydown.escape="modelPanel = false"
-               @keydown.enter.prevent="filteredModels()[0] && (chooseModel(filteredModels()[0]), modelPanel = false)">
-        <div style="overflow-y:auto;min-height:0;flex:1" role="listbox" aria-label="Models">
-          <template x-for="m in filteredModels()" :key="(m.provider || '') + m.id">
-            <div class="freeco-model-option" role="option" style="padding:5px 10px;font-size:12px;cursor:pointer"
-                 :aria-selected="m.id === currentModel ? 'true' : 'false'"
-                 :style="m.id === currentModel ? 'font-weight:bold;color:var(--accent)' : ''"
-                 @click="chooseModel(m); modelPanel = false" x-text="m.label || m.id"></div>
-          </template>
-          <div class="text-xs text-dim" style="padding:8px 10px" x-show="!filteredModels().length">
-            No model matches. Models whose provider has no key are not listed.
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Resize handles: bottom-right corner and the left edge -->
-    <div class="freeco-resize" @mousedown="startResize($event)" x-show="!fullscreen" title="Drag to resize"></div>
-    <div class="freeco-resize-left" @mousedown="startResizeLeft($event)" x-show="!fullscreen" title="Drag to widen"></div>
-
-    <!-- Hidden file inputs for the attach menu -->
-    <input id="freeco-file" type="file" multiple style="display:none" @change="handleFiles($event.target.files); $event.target.value=''">
-    <input id="freeco-folder" type="file" webkitdirectory directory multiple style="display:none" @change="handleFiles($event.target.files); $event.target.value=''">
-    <input id="freeco-photo" type="file" accept="image/*" capture="environment" style="display:none" @change="handleFiles($event.target.files); $event.target.value=''">
-  </div>
-
-  <!-- Floating launcher button -->
-  <button class="freeco-fab" @click="toggle()" :class="{ 'freeco-fab-open': open }" :title="open ? 'Close Freeco' : 'Ask Freeco — your Ethical Executive AI Assistant'" aria-label="Ask Freeco assistant">
-    <img x-show="!open" src="/logo.png" alt="Freeco" class="freeco-fab-logo">
-    <svg x-show="open" x-cloak width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
-  </button>
 </div>
 
 <!-- Toast notification container -->

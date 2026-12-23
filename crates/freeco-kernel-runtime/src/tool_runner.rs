@@ -352,6 +352,7 @@ async fn approval_gate(
     input: &serde_json::Value,
     kernel: Option<&Arc<dyn KernelHandle>>,
     caller_agent_id: Option<&str>,
+    caller_session_id: Option<&str>,
     exec_policy: Option<&freeco_types::config::ExecPolicy>,
 ) -> Option<ToolResult> {
     // A call matching the caller's hand `[[ask_first]]` rules always asks:
@@ -399,19 +400,27 @@ async fn approval_gate(
         {
             let agent_id_str = caller_agent_id.unwrap_or("unknown");
             // The deny list always asks. Otherwise a read-only command, or a
-            // call the owner already chose "Always allow" for, runs without
-            // asking again (see `permission_rules`).
-            // A grant is per agent, so a call with no known agent is never
-            // remembered.
+            // call the owner already chose "Allow for this conversation" for,
+            // runs without asking again (see `permission_rules`).
+            // An allowance is per agent and per conversation, so a call with
+            // no known agent or no known session is never remembered.
             let remember_prefix = caller_agent_id
+                .zip(caller_session_id)
                 .and_then(|_| crate::permission_rules::remember_prefix(tool_name, input));
             if crate::permission_rules::is_read_only(tool_name, input) {
                 debug!(tool_name, "Approval skipped: read-only command");
                 return None;
             }
-            if let (Some(prefix), Some(agent_id)) = (remember_prefix.as_deref(), caller_agent_id) {
-                if kh.has_permission_grant(agent_id, tool_name, prefix) {
-                    debug!(tool_name, prefix, "Approval skipped: owner's grant");
+            if let (Some(prefix), Some(agent_id), Some(session_id)) = (
+                remember_prefix.as_deref(),
+                caller_agent_id,
+                caller_session_id,
+            ) {
+                if kh.has_permission_grant(agent_id, session_id, tool_name, prefix) {
+                    debug!(
+                        tool_name,
+                        prefix, "Approval skipped: allowed for this conversation"
+                    );
                     return None;
                 }
             }
@@ -419,6 +428,7 @@ async fn approval_gate(
             let decision = kh
                 .request_approval_rememberable(
                     agent_id_str,
+                    caller_session_id,
                     tool_name,
                     &summary,
                     approval_purpose(input),
@@ -513,6 +523,7 @@ pub async fn approve_before_deadline(
     kernel: Option<&Arc<dyn KernelHandle>>,
     allowed_tools: Option<&[String]>,
     caller_agent_id: Option<&str>,
+    caller_session_id: Option<&str>,
     exec_policy: Option<&freeco_types::config::ExecPolicy>,
 ) -> Option<ToolResult> {
     let tool_name = normalize_tool_name(tool_name);
@@ -539,6 +550,7 @@ pub async fn approve_before_deadline(
         input,
         kernel,
         caller_agent_id,
+        caller_session_id,
         exec_policy,
     )
     .await
@@ -567,6 +579,7 @@ pub async fn execute_tool(
     kernel: Option<&Arc<dyn KernelHandle>>,
     allowed_tools: Option<&[String]>,
     caller_agent_id: Option<&str>,
+    caller_session_id: Option<&str>,
     skill_registry: Option<&SkillRegistry>,
     mcp_connections: Option<&tokio::sync::Mutex<Vec<mcp::McpConnection>>>,
     web_ctx: Option<&WebToolsContext>,
@@ -582,6 +595,15 @@ pub async fn execute_tool(
     // Normalize the tool name through compat mappings so LLM-hallucinated aliases
     // (e.g. "fs-write" → "file_write") resolve to the canonical Freeco name.
     let tool_name = normalize_tool_name(tool_name);
+
+    // Emergency stop: no tool runs while it is engaged, whoever calls.
+    if crate::estop::latch_for(kernel).is_some_and(|l| l.is_engaged()) {
+        return ToolResult {
+            tool_use_id: tool_use_id.to_string(),
+            content: crate::estop::HALTED_MESSAGE.to_string(),
+            is_error: true,
+        };
+    }
 
     if let Some(refused) = refuse_before_approval(tool_use_id, tool_name, allowed_tools) {
         return refused;
@@ -613,6 +635,7 @@ pub async fn execute_tool(
             input,
             kernel,
             caller_agent_id,
+            caller_session_id,
             exec_policy,
         )
         .await
@@ -802,7 +825,7 @@ pub async fn execute_tool(
         "agent_set_model" => tool_agent_set_model(input, kernel),
 
         "agent_list" => tool_agent_list(kernel),
-        "agent_kill" => tool_agent_kill(input, kernel),
+        "agent_kill" => tool_agent_kill(input, kernel, caller_agent_id),
         "agent_activate" => tool_agent_activate(input, kernel),
         "agent_sleep" => tool_agent_sleep(input, kernel),
 
@@ -1626,11 +1649,14 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "agent_kill".to_string(),
-            description: "Kill (terminate) another agent by its ID.".to_string(),
+            description: "Remove another agent for good, by ID or name: its conversations \
+                          and schedules go with it and it cannot be revived. Prefer agent_sleep, \
+                          which pauses an agent and keeps everything. You cannot kill yourself \
+                          or the protected main assistant.".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "agent_id": { "type": "string", "description": "The agent's UUID to kill" }
+                    "agent_id": { "type": "string", "description": "The agent's UUID or name" }
                 },
                 "required": ["agent_id"]
             }),
@@ -3536,14 +3562,34 @@ fn tool_agent_list(kernel: Option<&Arc<dyn KernelHandle>>) -> Result<String, Str
     Ok(output)
 }
 
+/// Remove an agent for good. An agent cannot remove itself (that ends the
+/// turn that asked, and an orchestrator that deletes itself leaves its
+/// helpers with no one to report to), and the kernel refuses the protected
+/// main assistant whoever asks.
 fn tool_agent_kill(
     input: &serde_json::Value,
     kernel: Option<&Arc<dyn KernelHandle>>,
+    caller_agent_id: Option<&str>,
 ) -> Result<String, String> {
     let kh = require_kernel(kernel)?;
     let agent_id = input["agent_id"]
         .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .ok_or("Missing 'agent_id' parameter")?;
+    if let Some(caller) = caller_agent_id {
+        let is_self = agent_id == caller
+            || kh
+                .list_agents()
+                .iter()
+                .any(|a| a.id == caller && a.name.eq_ignore_ascii_case(agent_id));
+        if is_self {
+            return Err(
+                "An agent cannot kill itself. Use agent_sleep to pause an agent instead."
+                    .to_string(),
+            );
+        }
+    }
     kh.kill_agent(agent_id)?;
     Ok(format!("Agent {agent_id} killed successfully."))
 }
@@ -6493,6 +6539,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await;
         assert!(result.is_error);
@@ -6513,6 +6560,7 @@ mod tests {
             Some(kernel),
             allowed,
             Some("agent-1"),
+            Some("session-1"),
             None,
             None,
             None,
@@ -6528,6 +6576,23 @@ mod tests {
         .await
     }
 
+    /// An agent asked to kill itself is refused before the kernel is asked;
+    /// killing another agent goes through.
+    #[test]
+    fn an_agent_cannot_kill_itself() {
+        let kernel: Arc<dyn KernelHandle> = Arc::new(FakeKernelHandle::new());
+        let own = serde_json::json!({ "agent_id": "agent-1" });
+        let err = tool_agent_kill(&own, Some(&kernel), Some("agent-1")).unwrap_err();
+        assert!(err.contains("cannot kill itself"), "{err}");
+        assert!(err.contains("agent_sleep"), "{err}");
+
+        let other = serde_json::json!({ "agent_id": "agent-2" });
+        assert!(tool_agent_kill(&other, Some(&kernel), Some("agent-1")).is_ok());
+
+        let blank = serde_json::json!({ "agent_id": "  " });
+        assert!(tool_agent_kill(&blank, Some(&kernel), Some("agent-1")).is_err());
+    }
+
     #[tokio::test]
     async fn approval_asked_before_the_deadline_is_not_asked_again() {
         let fake = Arc::new(FakeKernelHandle::new());
@@ -6541,6 +6606,7 @@ mod tests {
             Some(&kernel),
             None,
             Some("agent-1"),
+            Some("session-1"),
             None,
         )
         .await;
@@ -6571,9 +6637,17 @@ mod tests {
 
     async fn gate(kernel: &Arc<dyn KernelHandle>, tool: &str, command: &str) -> bool {
         let input = serde_json::json!({ "command": command });
-        approval_gate("call", tool, &input, Some(kernel), Some("agent-1"), None)
-            .await
-            .is_none()
+        approval_gate(
+            "call",
+            tool,
+            &input,
+            Some(kernel),
+            Some("agent-1"),
+            Some("session-1"),
+            None,
+        )
+        .await
+        .is_none()
     }
 
     #[tokio::test]
@@ -6584,7 +6658,7 @@ mod tests {
         assert!(gate(&kernel, "shell_exec", "grep -n main src/main.rs").await);
         assert_eq!(fake.approvals_asked(), 0);
 
-        // Not read-only: asked, and "Always allow" would store the prefix.
+        // Not read-only: asked, and "Allow for this conversation" would store the prefix.
         assert!(gate(&kernel, "shell_exec", "git log --oneline").await);
         assert!(gate(&kernel, "shell_exec", "find . -delete").await);
         assert_eq!(fake.approvals_asked(), 2);
@@ -6622,6 +6696,7 @@ mod tests {
                 input,
                 Some(&kernel),
                 Some("agent-1"),
+                Some("session-1"),
                 Some(&full),
             )
             .await;
@@ -6648,6 +6723,49 @@ mod tests {
         assert_eq!(fake.approvals_asked(), 1);
     }
 
+    /// An allowance given in one conversation does not reach another one.
+    #[tokio::test]
+    async fn an_allowance_covers_its_own_conversation_only() {
+        let fake = Arc::new(FakeKernelHandle::new().gating("shell_exec").with_grant_in(
+            "agent-1",
+            "session-other",
+            "shell_exec",
+            "git log",
+        ));
+        let kernel: Arc<dyn KernelHandle> = fake.clone();
+        assert!(gate(&kernel, "shell_exec", "git log -5").await);
+        assert_eq!(
+            fake.approvals_asked(),
+            1,
+            "another conversation's allowance"
+        );
+    }
+
+    /// With no known conversation nothing can be remembered: the owner is
+    /// asked, and the request offers "once" only.
+    #[tokio::test]
+    async fn without_a_session_a_call_is_never_rememberable() {
+        let fake = Arc::new(FakeKernelHandle::new().gating("shell_exec").with_grant(
+            "agent-1",
+            "shell_exec",
+            "git log",
+        ));
+        let kernel: Arc<dyn KernelHandle> = fake.clone();
+        let input = serde_json::json!({ "command": "git log -5" });
+        approval_gate(
+            "call",
+            "shell_exec",
+            &input,
+            Some(&kernel),
+            Some("agent-1"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(fake.approvals_asked(), 1);
+        assert_eq!(*fake.prefixes.lock().unwrap(), vec![None]);
+    }
+
     #[tokio::test]
     async fn the_deny_list_ignores_grants() {
         let fake = Arc::new(
@@ -6667,6 +6785,7 @@ mod tests {
             &input,
             Some(&kernel),
             Some("agent-1"),
+            Some("session-1"),
             None,
         )
         .await;
@@ -6688,6 +6807,7 @@ mod tests {
             Some(&kernel),
             Some(&allowed),
             Some("agent-1"),
+            Some("session-1"),
             None,
         )
         .await;
@@ -6723,6 +6843,7 @@ mod tests {
                     Some(&kernel),
                     None,
                     Some("agent-1"),
+                    Some("session-1"),
                     None,
                 )
                 .await;
@@ -6776,6 +6897,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             None, // media_engine
             None, // exec_policy
             None, // tts_engine
@@ -6805,6 +6927,7 @@ mod tests {
                     "test-id",
                     "file_read",
                     &serde_json::json!({ "path": name }),
+                    None,
                     None,
                     None,
                     None,
@@ -6854,6 +6977,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             None, // media_engine
             None, // exec_policy
             None, // tts_engine
@@ -6880,6 +7004,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             None, // media_engine
             None, // exec_policy
             None, // tts_engine
@@ -6897,6 +7022,7 @@ mod tests {
             "test-id",
             "create_directory",
             &serde_json::json!({"path": "../../etc/evil"}),
+            None,
             None,
             None,
             None,
@@ -6962,6 +7088,7 @@ mod tests {
             None,                 // kernel
             None,                 // allowed_tools
             None,                 // caller_agent_id
+            None,                 // caller_session_id
             None,                 // skill_registry
             None,                 // mcp_connections
             None,                 // web_ctx
@@ -6998,6 +7125,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             None, // media_engine
             None, // exec_policy
             None, // tts_engine
@@ -7015,6 +7143,7 @@ mod tests {
             "test-id",
             "web_search",
             &serde_json::json!({"query": "rust programming"}),
+            None,
             None,
             None,
             None,
@@ -7050,6 +7179,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             None, // media_engine
             None, // exec_policy
             None, // tts_engine
@@ -7067,6 +7197,7 @@ mod tests {
             "test-id",
             "agent_list",
             &serde_json::json!({}),
+            None,
             None,
             None,
             None,
@@ -7103,6 +7234,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             None, // media_engine
             None, // exec_policy
             None, // tts_engine
@@ -7127,6 +7259,7 @@ mod tests {
             &serde_json::json!({"path": bad_path.to_str().unwrap()}),
             None,
             Some(&allowed),
+            None,
             None,
             None,
             None,
@@ -7188,6 +7321,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             None, // media_engine
             None, // exec_policy
             None, // tts_engine
@@ -7216,6 +7350,7 @@ mod tests {
             &serde_json::json!({"path": "/tmp/test.txt", "content": "hello"}),
             None,
             Some(&allowed),
+            None,
             None,
             None,
             None,
@@ -7392,6 +7527,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             None, // media_engine
             None, // exec_policy
             None, // tts_engine
@@ -7428,6 +7564,7 @@ mod tests {
             "test-id",
             "schedule_list",
             &serde_json::json!({}),
+            None,
             None,
             None,
             None,
@@ -7703,8 +7840,9 @@ mod tests {
         approval_requests: std::sync::atomic::AtomicUsize,
         /// Tools the fake policy gates. Empty unless a test asks.
         gated: Vec<String>,
-        /// (agent, tool, prefix) grants the owner "remembered".
-        grants: std::sync::Mutex<Vec<(String, String, String)>>,
+        /// (agent, session, tool, prefix) allowances the owner gave for one
+        /// conversation.
+        grants: std::sync::Mutex<Vec<(String, String, String, String)>>,
         /// The remember prefix of each approval request, in order.
         prefixes: std::sync::Mutex<Vec<Option<String>>>,
         /// An `[[ask_first]]` reason returned for commands containing this.
@@ -7738,9 +7876,15 @@ mod tests {
             self
         }
 
+        /// An allowance in the session the tests run in (`session-1`).
         fn with_grant(self, agent: &str, tool: &str, prefix: &str) -> Self {
+            self.with_grant_in(agent, "session-1", tool, prefix)
+        }
+
+        fn with_grant_in(self, agent: &str, session: &str, tool: &str, prefix: &str) -> Self {
             self.grants.lock().unwrap().push((
                 agent.to_string(),
+                session.to_string(),
                 tool.to_string(),
                 prefix.to_string(),
             ));
@@ -7776,6 +7920,7 @@ mod tests {
         async fn request_approval_rememberable(
             &self,
             agent_id: &str,
+            _session_id: Option<&str>,
             tool_name: &str,
             action_summary: &str,
             purpose: Option<&str>,
@@ -7825,14 +7970,13 @@ mod tests {
         fn has_permission_grant(
             &self,
             agent_id: &str,
+            session_id: &str,
             tool_name: &str,
             command_prefix: &str,
         ) -> bool {
-            self.grants
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|(a, t, p)| a == agent_id && t == tool_name && p == command_prefix)
+            self.grants.lock().unwrap().iter().any(|(a, s, t, p)| {
+                a == agent_id && s == session_id && t == tool_name && p == command_prefix
+            })
         }
 
         // Test double. Records nothing and touches no real key store: a mock
@@ -8252,8 +8396,8 @@ mod tests {
 
     async fn exec_in(tool: &str, input: serde_json::Value, root: Option<&Path>) -> ToolResult {
         execute_tool(
-            "test-id", tool, &input, None, None, None, None, None, None, None, None, root, None,
-            None, None, None, None,
+            "test-id", tool, &input, None, None, None, None, None, None, None, None, None, root,
+            None, None, None, None, None,
         )
         .await
     }
@@ -8358,6 +8502,7 @@ mod tests {
             "id",
             "browser_run_js",
             &serde_json::json!({"expression": "window['fe'+'tch']('/x')"}),
+            None,
             None,
             None,
             None,

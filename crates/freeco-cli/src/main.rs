@@ -120,6 +120,21 @@ enum Commands {
     },
     /// Stop the running daemon.
     Stop,
+    /// EMERGENCY STOP: halt every agent, model call, tool and background job
+    /// at once. Works even when the daemon does not answer: the stop is then
+    /// written to disk and the daemon process is killed, so it comes back
+    /// stopped.
+    Estop {
+        /// Why, for the audit log and the dashboard banner.
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Release the emergency stop so agents can run again (asks first).
+    Resume {
+        /// Do not ask for confirmation.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Manage agents (new, list, chat, kill, spawn) [*].
     #[command(subcommand)]
     Agent(AgentCommands),
@@ -526,7 +541,18 @@ enum AgentCommands {
         /// Agent ID (UUID).
         agent_id: String,
     },
-    /// Kill an agent.
+    /// Pause an agent: its run stops and it sleeps until resumed. Nothing is
+    /// deleted.
+    Pause {
+        /// Agent ID (UUID).
+        agent_id: String,
+    },
+    /// Resume a paused agent.
+    Resume {
+        /// Agent ID (UUID).
+        agent_id: String,
+    },
+    /// Kill an agent (deletes it and its conversations; prefer `pause`).
     Kill {
         /// Agent ID (UUID).
         agent_id: String,
@@ -666,6 +692,29 @@ enum ApprovalsCommands {
     Reject {
         /// Approval ID.
         id: String,
+    },
+    /// List what is allowed for a conversation ("Allow for this
+    /// conversation" answers), with their conversation and expiry.
+    Grants {
+        /// Output as JSON for scripting.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Revoke allowances: one by id, all of one agent or conversation, or
+    /// all of them.
+    Revoke {
+        /// Allowance ID.
+        #[arg(conflicts_with_all = ["all", "agent", "session"])]
+        id: Option<String>,
+        /// Revoke every allowance.
+        #[arg(long, conflicts_with_all = ["agent", "session"])]
+        all: bool,
+        /// Revoke every allowance of this agent (ID).
+        #[arg(long)]
+        agent: Option<String>,
+        /// Revoke every allowance of this conversation (session ID).
+        #[arg(long)]
+        session: Option<String>,
     },
 }
 
@@ -961,11 +1010,15 @@ fn main() {
         Some(Commands::Init { quick }) => cmd_init(quick),
         Some(Commands::Start { yolo }) => cmd_start(cli.config, yolo),
         Some(Commands::Stop) => cmd_stop(),
+        Some(Commands::Estop { reason }) => cmd_estop(reason),
+        Some(Commands::Resume { yes }) => cmd_resume(yes),
         Some(Commands::Agent(sub)) => match sub {
             AgentCommands::New { template } => cmd_agent_new(cli.config, template),
             AgentCommands::Spawn { manifest } => cmd_agent_spawn(cli.config, manifest),
             AgentCommands::List { json } => cmd_agent_list(cli.config, json),
             AgentCommands::Chat { agent_id } => cmd_agent_chat(cli.config, &agent_id),
+            AgentCommands::Pause { agent_id } => cmd_agent_pause(cli.config, &agent_id, true),
+            AgentCommands::Resume { agent_id } => cmd_agent_pause(cli.config, &agent_id, false),
             AgentCommands::Kill { agent_id } => cmd_agent_kill(cli.config, &agent_id),
             AgentCommands::Set {
                 agent_id,
@@ -1069,6 +1122,13 @@ fn main() {
             ApprovalsCommands::List { json } => cmd_approvals_list(json),
             ApprovalsCommands::Approve { id } => cmd_approvals_respond(&id, true),
             ApprovalsCommands::Reject { id } => cmd_approvals_respond(&id, false),
+            ApprovalsCommands::Grants { json } => cmd_approvals_grants(json),
+            ApprovalsCommands::Revoke {
+                id,
+                all,
+                agent,
+                session,
+            } => cmd_approvals_revoke(id.as_deref(), all, agent.as_deref(), session.as_deref()),
         },
         Some(Commands::Cron(sub)) => match sub {
             CronCommands::List { json } => cmd_cron_list(json),
@@ -1271,8 +1331,10 @@ fn cmd_init(quick: bool) {
         }
     }
 
-    // Install bundled agent templates (skips existing ones to preserve user edits)
-    bundled_agents::install_bundled_agents(&freeco_dir.join("agents"));
+    // No agent templates are copied into `agents/`: every manifest there is
+    // started at boot, so copying the bundle meant a fresh install ran ~37
+    // agents. A fresh install starts the one main agent instead; the
+    // templates stay available from `agent new` and the templates API.
 
     if quick {
         cmd_init_quick(&freeco_dir);
@@ -1684,6 +1746,319 @@ fn cmd_stop() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Emergency stop
+// ---------------------------------------------------------------------------
+
+/// The confirmation the daemon requires to release the emergency stop.
+const RESUME_CONFIRMATION: &str = "RESUME";
+
+/// `freeco-ai estop`: engage the emergency stop.
+///
+/// Through the daemon when it answers (`POST /api/system/freeze`). When it
+/// does not, or refuses, the stop is written to `estop.json` in the FreEco
+/// home -- so the next start comes back stopped -- and the daemon process is
+/// force-killed the way `freeco-ai stop` does it.
+fn cmd_estop(reason: Option<String>) {
+    let reason = reason
+        .map(|r| r.trim().to_string())
+        .filter(|r| !r.is_empty())
+        .unwrap_or_else(|| "freeco-ai estop".to_string());
+    if let Some(base) = find_daemon() {
+        let client = daemon_client();
+        let sent = client
+            .post(format!("{base}/api/system/freeze"))
+            .json(&serde_json::json!({"actor": "cli", "reason": reason}))
+            // The daemon engages the stop at once, then waits (bounded) for
+            // sandboxes, the WhatsApp gateway and processes to end before it
+            // answers: allow for that.
+            .timeout(std::time::Duration::from_secs(ESTOP_REQUEST_TIMEOUT_SECS))
+            .send();
+        match sent {
+            Ok(r) if r.status().is_success() => {
+                let body = r.json::<serde_json::Value>().unwrap_or_default();
+                ui::success("EMERGENCY STOP engaged. Nothing runs until you resume.");
+                for (label, key) in [
+                    ("Runs aborted", "runs_aborted"),
+                    ("Loops stopped", "loops_stopped"),
+                    ("Processes killed", "processes_killed"),
+                    ("Sandboxes cleared", "sandboxes_cleared"),
+                    ("Agents paused", "suspended"),
+                ] {
+                    if let Some(n) = body[key].as_u64() {
+                        ui::kv(label, &n.to_string());
+                    }
+                }
+                if body["whatsapp_stopped"].as_bool() == Some(true) {
+                    ui::kv("WhatsApp gateway", "stopped");
+                }
+                if body["persisted"].as_bool() == Some(false) {
+                    ui::kv_warn(
+                        "Persisted",
+                        "NO -- estop.json could not be written; a restart would not stay stopped",
+                    );
+                }
+                ui::hint("Release it with: freeco-ai resume");
+                return;
+            }
+            Ok(r) => {
+                ui::error(&format!(
+                    "The daemon refused the stop ({}); stopping it from here",
+                    r.status()
+                ));
+            }
+            Err(e) if e.is_timeout() && daemon_reports_frozen(&client, &base) => {
+                // It got the request and engaged the stop; it is still
+                // clearing up. Killing it now would gain nothing.
+                ui::success(
+                    "EMERGENCY STOP engaged. The daemon is still stopping what ran; \
+                     nothing new starts until you resume.",
+                );
+                ui::hint("Check it with: freeco-ai status. Release it with: freeco-ai resume");
+                return;
+            }
+            Err(e) => {
+                ui::error(&format!(
+                    "Could not reach the daemon ({e}); stopping it from here"
+                ));
+            }
+        }
+    }
+    estop_offline(&reason);
+}
+
+/// How long `freeco-ai estop` waits for the daemon's answer. The daemon's
+/// own clean-up is bounded well below this.
+const ESTOP_REQUEST_TIMEOUT_SECS: u64 = 60;
+
+// Sandboxes (up to ~15 s) and the WhatsApp gateway lock (3 s) are cleared
+// in parallel on the daemon: the CLI must outwait them.
+const _: () = assert!(ESTOP_REQUEST_TIMEOUT_SECS >= 30);
+
+/// Whether the daemon says the emergency stop is engaged
+/// (`GET /api/system/freeze`). `false` when it does not answer in time.
+fn daemon_reports_frozen(client: &reqwest::blocking::Client, base: &str) -> bool {
+    client
+        .get(format!("{base}/api/system/freeze"))
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .ok()
+        .filter(|r| r.status().is_success())
+        .and_then(|r| r.json::<serde_json::Value>().ok())
+        .is_some_and(|body| frozen_flag(&body))
+}
+
+/// The `frozen` flag of a `GET /api/system/freeze` answer.
+fn frozen_flag(body: &serde_json::Value) -> bool {
+    body["frozen"].as_bool() == Some(true)
+}
+
+/// Stop without the daemon's help: write the marker, then kill the daemon.
+fn estop_offline(reason: &str) {
+    let home = cli_freeco_home();
+    match freeco_kernel_runtime::estop::write_marker(&home, "cli", reason) {
+        Ok(()) => ui::success(&format!(
+            "Emergency stop written to {}: FreEco starts stopped until you resume.",
+            freeco_kernel_runtime::estop::EmergencyStop::file_path(&home).display()
+        )),
+        Err(e) => ui::error(&format!(
+            "Could not write the emergency stop to {}: {e}",
+            home.display()
+        )),
+    }
+    let Some(info) = read_daemon_info(&home) else {
+        ui::hint("No daemon process recorded; nothing else to kill.");
+        return;
+    };
+    if info.pid == std::process::id() {
+        return;
+    }
+    // daemon.json can outlive its daemon, and the pid can belong to another
+    // program by now: kill it only if it is a FreEco process.
+    match process_name(info.pid) {
+        Some(name) if is_freeco_process_name(&name) => {
+            force_kill_pid(info.pid);
+            let _ = std::fs::remove_file(home.join("daemon.json"));
+            ui::success(&format!("Daemon process {} killed", info.pid));
+        }
+        Some(name) => ui::warn_with_fix(
+            &format!(
+                "The recorded daemon pid {} is now '{name}', not FreEco; it was left alone",
+                info.pid
+            ),
+            "If FreEco still runs, stop it by hand; it will start stopped",
+        ),
+        None => ui::hint(&format!(
+            "The recorded daemon (pid {}) is not running.",
+            info.pid
+        )),
+    }
+}
+
+/// Whether a process name is one of FreEco's binaries (`freeco-ai`, the
+/// desktop app, ...).
+fn is_freeco_process_name(name: &str) -> bool {
+    name.to_ascii_lowercase().contains("freeco")
+}
+
+/// The executable name of a running process, or `None` if it is not running.
+#[cfg(target_os = "linux")]
+fn process_name(pid: u32) -> Option<String> {
+    std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .ok()
+        .map(|s| s.trim().to_string())
+}
+
+/// The executable name of a running process, or `None` if it is not running.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn process_name(pid: u32) -> Option<String> {
+    let out = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .output()
+        .ok()?;
+    let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !name.is_empty()).then_some(name)
+}
+
+/// The executable name of a running process, or `None` if it is not running.
+#[cfg(windows)]
+fn process_name(pid: u32) -> Option<String> {
+    let out = std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+        .output()
+        .ok()?;
+    parse_tasklist_csv_name(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The image name from one `tasklist /FO CSV /NH` row (`"name.exe","1234",...`).
+#[cfg(any(windows, test))]
+fn parse_tasklist_csv_name(stdout: &str) -> Option<String> {
+    let line = stdout.lines().find(|l| l.trim_start().starts_with('"'))?;
+    let name = line
+        .trim_start()
+        .trim_start_matches('"')
+        .split('"')
+        .next()?;
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// `freeco-ai resume`: release the emergency stop.
+///
+/// Asks the owner to type RESUME unless `--yes`. Through the daemon
+/// (`DELETE /api/system/freeze` with `{"confirm":"RESUME"}`); with no daemon
+/// running, the `estop.json` marker is removed so the next start runs.
+fn cmd_resume(yes: bool) {
+    let home = cli_freeco_home();
+    let daemon = find_daemon();
+    let marker = freeco_kernel_runtime::estop::EmergencyStop::file_path(&home);
+    if daemon.is_none() && !marker.exists() {
+        ui::warn_with_fix(
+            "The emergency stop is not engaged and no daemon is running",
+            "Start FreEco with: freeco-ai start",
+        );
+        return;
+    }
+    if !yes {
+        println!("Resuming lets every agent, schedule and background job run again.");
+        let typed = prompt_input(&format!("Type {RESUME_CONFIRMATION} to continue: "));
+        if !resume_confirmed(&typed) {
+            ui::error("Not resumed: the confirmation did not match.");
+            std::process::exit(1);
+        }
+    }
+    match daemon {
+        Some(base) => {
+            let client = daemon_client();
+            let body = daemon_json(
+                client
+                    .delete(format!("{base}/api/system/freeze"))
+                    .json(&serde_json::json!({"confirm": RESUME_CONFIRMATION}))
+                    .send(),
+            );
+            if let Some(err) = body["error"].as_str() {
+                ui::error(&format!("Not resumed: {err}"));
+                std::process::exit(1);
+            }
+            if body["released"].as_bool() == Some(true) {
+                ui::success("Emergency stop released. Agents run again.");
+            } else {
+                ui::success("The emergency stop was not engaged.");
+            }
+        }
+        None => match std::fs::remove_file(&marker) {
+            Ok(()) => ui::success("Emergency stop released. The next start runs normally."),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                ui::success("The emergency stop was not engaged.")
+            }
+            Err(e) => {
+                ui::error(&format!("Could not remove {}: {e}", marker.display()));
+                std::process::exit(1);
+            }
+        },
+    }
+}
+
+/// Whether what the owner typed confirms a resume (exactly RESUME, spaces
+/// around it ignored).
+fn resume_confirmed(typed: &str) -> bool {
+    typed.trim() == RESUME_CONFIRMATION
+}
+
+#[cfg(test)]
+mod estop_cli_tests {
+    use super::*;
+
+    #[test]
+    fn resume_needs_the_exact_word() {
+        assert!(resume_confirmed("RESUME"));
+        assert!(resume_confirmed("  RESUME \n"));
+        assert!(!resume_confirmed("resume"));
+        assert!(!resume_confirmed("y"));
+        assert!(!resume_confirmed(""));
+    }
+
+    #[test]
+    fn only_freeco_processes_are_killed() {
+        assert!(is_freeco_process_name("freeco-ai"));
+        assert!(is_freeco_process_name("freeco-ai.exe"));
+        assert!(is_freeco_process_name("FreEco-Desktop.exe"));
+        assert!(!is_freeco_process_name("chrome.exe"));
+        assert!(!is_freeco_process_name("bash"));
+    }
+
+    #[test]
+    fn only_a_frozen_answer_counts_as_engaged() {
+        assert!(frozen_flag(
+            &serde_json::json!({"frozen": true, "actor": "cli"})
+        ));
+        assert!(!frozen_flag(&serde_json::json!({"frozen": false})));
+        assert!(!frozen_flag(&serde_json::json!({"frozen": "true"})));
+        assert!(!frozen_flag(&serde_json::json!({})));
+    }
+
+    #[test]
+    fn tasklist_rows_give_the_image_name() {
+        assert_eq!(
+            parse_tasklist_csv_name("\"freeco-ai.exe\",\"1234\",\"Console\",\"1\",\"10 K\"\r\n"),
+            Some("freeco-ai.exe".to_string())
+        );
+        assert_eq!(
+            parse_tasklist_csv_name(
+                "INFO: No tasks are running which match the specified criteria.\r\n"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn offline_estop_marker_makes_the_next_start_stopped() {
+        let tmp = tempfile::tempdir().unwrap();
+        freeco_kernel_runtime::estop::write_marker(tmp.path(), "cli", "daemon unreachable")
+            .unwrap();
+        assert!(freeco_kernel_runtime::estop::EmergencyStop::load(tmp.path()).is_engaged());
+    }
+}
+
 /// Force-kill a pid. Through libc, never by shelling out to `kill`: on
 /// procps-ng 4 (Debian bookworm) `kill -9 -<pid>` without `--` is parsed as a
 /// signal option, which killed every process of the user. pid <= 1 is
@@ -1894,6 +2269,51 @@ fn cmd_agent_chat(config: Option<PathBuf>, agent_id_str: &str) {
     tui::chat_runner::run_chat_tui(config, Some(agent_id_str.to_string()));
 }
 
+/// Pause (`pause = true`) or resume an agent. Pausing stops its current run
+/// and puts it to sleep; nothing is deleted, and resuming brings it back.
+fn cmd_agent_pause(config: Option<PathBuf>, agent_id_str: &str, pause: bool) {
+    let (verb, done) = if pause {
+        ("pause", "paused")
+    } else {
+        ("resume", "resumed")
+    };
+    if let Some(base) = find_daemon() {
+        let client = daemon_client();
+        let body = daemon_json(
+            client
+                .post(format!("{base}/api/agents/{agent_id_str}/{verb}"))
+                .send(),
+        );
+        if body.get("status").is_some() {
+            println!("Agent {agent_id_str} {done}.");
+        } else {
+            eprintln!(
+                "Failed to {verb} agent: {}",
+                body["error"].as_str().unwrap_or("Unknown error")
+            );
+            std::process::exit(1);
+        }
+    } else {
+        let agent_id: AgentId = agent_id_str.parse().unwrap_or_else(|_| {
+            eprintln!("Invalid agent ID: {agent_id_str}");
+            std::process::exit(1);
+        });
+        let kernel = boot_kernel(config);
+        let result = if pause {
+            kernel.pause_agent(agent_id)
+        } else {
+            kernel.activate_agent(agent_id)
+        };
+        match result {
+            Ok(name) => println!("Agent {name} ({agent_id}) {done}."),
+            Err(e) => {
+                eprintln!("Failed to {verb} agent: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+}
+
 fn cmd_agent_kill(config: Option<PathBuf>, agent_id_str: &str) {
     if let Some(base) = find_daemon() {
         let client = daemon_client();
@@ -2073,7 +2493,17 @@ fn spawn_template_agent(config: Option<PathBuf>, template: &templates::AgentTemp
 fn cmd_status(config: Option<PathBuf>, json: bool) {
     if let Some(base) = find_daemon() {
         let client = daemon_client();
-        let body = daemon_json(client.get(format!("{base}/api/status")).send());
+        let mut body = daemon_json(client.get(format!("{base}/api/status")).send());
+        // The emergency stop's state: one small extra request.
+        let estop = client
+            .get(format!("{base}/api/system/freeze"))
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .ok()
+            .and_then(|r| r.json::<serde_json::Value>().ok());
+        if let (Some(obj), Some(estop)) = (body.as_object_mut(), estop.as_ref()) {
+            obj.insert("emergency_stop".to_string(), estop.clone());
+        }
 
         if json {
             println!(
@@ -2086,6 +2516,11 @@ fn cmd_status(config: Option<PathBuf>, json: bool) {
         ui::section("FreEco.ai Daemon Status");
         ui::blank();
         ui::kv_ok("Status", body["status"].as_str().unwrap_or("?"));
+        show_estop_state(
+            body["emergency_stop"]["frozen"].as_bool(),
+            body["emergency_stop"]["engaged_at"].as_str(),
+            body["emergency_stop"]["actor"].as_str(),
+        );
         ui::kv(
             "Agents",
             &body["agent_count"].as_u64().unwrap_or(0).to_string(),
@@ -2130,6 +2565,7 @@ fn cmd_status(config: Option<PathBuf>, json: bool) {
                     "default_provider": kernel.config.default_model.provider,
                     "default_model": kernel.config.default_model.model,
                     "daemon": false,
+                    "emergency_stop": {"frozen": kernel.estop.is_engaged()},
                 }))
                 .unwrap_or_default()
             );
@@ -2138,6 +2574,12 @@ fn cmd_status(config: Option<PathBuf>, json: bool) {
 
         ui::section("FreEco.ai Status (in-process)");
         ui::blank();
+        let record = kernel.estop.record();
+        show_estop_state(
+            Some(kernel.estop.is_engaged()),
+            record.as_ref().map(|r| r.engaged_at.as_str()),
+            record.as_ref().map(|r| r.actor.as_str()),
+        );
         ui::kv("Agents", &agent_count.to_string());
         ui::kv("Provider", &kernel.config.default_model.provider);
         ui::kv("Model", &kernel.config.default_model.model);
@@ -2153,6 +2595,25 @@ fn cmd_status(config: Option<PathBuf>, json: bool) {
                 println!("    {} ({}) -- {:?}", entry.name, entry.id, entry.state);
             }
         }
+    }
+}
+
+/// One status line for the emergency stop (nothing when it is unknown).
+fn show_estop_state(frozen: Option<bool>, engaged_at: Option<&str>, actor: Option<&str>) {
+    match frozen {
+        Some(true) => {
+            let mut detail = "ENGAGED".to_string();
+            if let Some(at) = engaged_at.filter(|a| !a.is_empty()) {
+                detail.push_str(&format!(" since {at}"));
+            }
+            if let Some(by) = actor.filter(|a| !a.is_empty()) {
+                detail.push_str(&format!(" by {by}"));
+            }
+            detail.push_str(" -- release with: freeco-ai resume");
+            ui::kv_warn("Emergency stop", &detail);
+        }
+        Some(false) => ui::kv("Emergency stop", "off"),
+        None => {}
     }
 }
 
@@ -6008,19 +6469,22 @@ fn cmd_approvals_list(json: bool) {
         );
         return;
     }
-    if let Some(arr) = body.as_array() {
+    if let Some(arr) = pending_approvals(&body) {
         if arr.is_empty() {
             println!("No pending approvals.");
             return;
         }
-        println!("{:<38} {:<16} {:<12} REQUEST", "ID", "AGENT", "TYPE");
+        println!("{:<38} {:<16} {:<16} REQUEST", "ID", "AGENT", "TOOL");
         println!("{}", "-".repeat(80));
         for a in arr {
             println!(
-                "{:<38} {:<16} {:<12} {}",
+                "{:<38} {:<16} {:<16} {}",
                 a["id"].as_str().unwrap_or("?"),
                 a["agent_name"].as_str().unwrap_or("?"),
-                a["approval_type"].as_str().unwrap_or("?"),
+                a["tool_name"]
+                    .as_str()
+                    .or_else(|| a["approval_type"].as_str())
+                    .unwrap_or("?"),
                 a["description"].as_str().unwrap_or(""),
             );
         }
@@ -6029,6 +6493,53 @@ fn cmd_approvals_list(json: bool) {
             "{}",
             serde_json::to_string_pretty(&body).unwrap_or_default()
         );
+    }
+}
+
+/// The pending approvals in a `GET /api/approvals` body. The API answers
+/// `{"approvals":[...],"total":N}` (pending ones plus recent decisions,
+/// each with a `status`); a bare array is accepted too. `None` when the body
+/// is neither shape.
+fn pending_approvals(body: &serde_json::Value) -> Option<Vec<&serde_json::Value>> {
+    let arr = body
+        .get("approvals")
+        .and_then(|a| a.as_array())
+        .or_else(|| body.as_array())?;
+    Some(
+        arr.iter()
+            .filter(|a| a["status"].as_str().is_none_or(|s| s == "pending"))
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod approvals_list_tests {
+    use super::pending_approvals;
+    use serde_json::json;
+
+    #[test]
+    fn the_api_object_shape_is_read() {
+        let body = json!({"approvals": [
+            {"id": "a", "status": "pending"},
+            {"id": "b", "status": "approved"},
+        ], "total": 2});
+        let rows = pending_approvals(&body).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], "a");
+    }
+
+    #[test]
+    fn a_bare_array_is_read_too() {
+        let body = json!([{"id": "a"}, {"id": "b", "status": "pending"}]);
+        assert_eq!(pending_approvals(&body).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn anything_else_is_not_a_list() {
+        assert!(pending_approvals(&json!({"error": "nope"})).is_none());
+        assert!(pending_approvals(&json!({"approvals": []}))
+            .unwrap()
+            .is_empty());
     }
 }
 
@@ -6048,6 +6559,87 @@ fn cmd_approvals_respond(id: &str, approve: bool) {
         ));
     } else {
         ui::success(&format!("Approval {id} {endpoint}d."));
+    }
+}
+
+fn cmd_approvals_grants(json: bool) {
+    let base = require_daemon("approvals grants");
+    let client = daemon_client();
+    let body = daemon_json(client.get(format!("{base}/api/permissions/grants")).send());
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&body).unwrap_or_default()
+        );
+        return;
+    }
+    let rows = body["grants"].as_array().cloned().unwrap_or_default();
+    if rows.is_empty() {
+        println!("Nothing is allowed for any conversation. Every gated action asks first.");
+        return;
+    }
+    println!(
+        "{:<38} {:<16} {:<28} {:<38} EXPIRES",
+        "ID", "AGENT", "ALLOWED", "CONVERSATION"
+    );
+    println!("{}", "-".repeat(140));
+    for g in &rows {
+        let tool = g["tool_name"].as_str().unwrap_or("?");
+        let prefix = g["command_prefix"].as_str().unwrap_or("");
+        let what = if prefix.is_empty() {
+            tool.to_string()
+        } else {
+            format!("{tool} '{prefix}'")
+        };
+        println!(
+            "{:<38} {:<16} {:<28} {:<38} {}",
+            g["id"].as_str().unwrap_or("?"),
+            g["agent_name"].as_str().unwrap_or("?"),
+            what,
+            g["session_label"]
+                .as_str()
+                .or_else(|| g["session_id"].as_str())
+                .unwrap_or("?"),
+            g["expires_at"].as_str().unwrap_or("?"),
+        );
+    }
+}
+
+fn cmd_approvals_revoke(id: Option<&str>, all: bool, agent: Option<&str>, session: Option<&str>) {
+    let base = require_daemon("approvals revoke");
+    let client = daemon_client();
+    let request = match (id, all, agent, session) {
+        (Some(id), _, _, _) => client.delete(format!("{base}/api/permissions/grants/{id}")),
+        (None, true, _, _) => client
+            .delete(format!("{base}/api/permissions/grants"))
+            .json(&serde_json::json!({"all": true})),
+        (None, false, None, None) => {
+            ui::error("Say what to revoke: an allowance ID, --agent, --session, or --all.");
+            std::process::exit(1);
+        }
+        (None, false, agent, session) => {
+            let mut query: Vec<(&str, &str)> = Vec::new();
+            if let Some(a) = agent {
+                query.push(("agent_id", a));
+            }
+            if let Some(s) = session {
+                query.push(("session_id", s));
+            }
+            client
+                .delete(format!("{base}/api/permissions/grants"))
+                .query(&query)
+        }
+    };
+    let body = daemon_json(request.send());
+    if body.get("error").is_some() {
+        ui::error(&format!(
+            "Failed: {}",
+            body["error"].as_str().unwrap_or("?")
+        ));
+    } else if let Some(n) = body["revoked"].as_u64() {
+        ui::success(&format!("Revoked {n} allowance(s)."));
+    } else {
+        ui::success("Allowance revoked. That action asks first again.");
     }
 }
 

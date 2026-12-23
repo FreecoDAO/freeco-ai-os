@@ -508,7 +508,7 @@ fn pretty(v: &Value) -> String {
 }
 
 fn refuse_if_frozen(state: &AppState) -> Result<(), String> {
-    if state.frozen.load(std::sync::atomic::Ordering::Relaxed) {
+    if state.kernel.estop.is_engaged() {
         return Err(
             "The system is frozen by the emergency stop. Nothing runs until the owner unfreezes it from the dashboard."
                 .to_string(),

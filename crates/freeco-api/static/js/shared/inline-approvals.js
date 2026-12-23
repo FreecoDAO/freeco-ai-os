@@ -31,18 +31,21 @@ window.FreecoInlineApprovals = function () {
       } catch (e) { /* keep whatever was already shown */ }
     },
 
-    // decision: 'once' | 'always' | 'deny' | 'pause'
+    // decision: 'once' | 'session' | 'deny' | 'stop'
     answerApproval: async function (id, decision) {
-      // "Pause" holds the request open and freezes agents, so the user can
-      // think without the task racing ahead or being denied by a timeout.
-      if (decision === 'pause') {
-        try { await Alpine.store('app').toggleEmergencyFreeze(); } catch (e) { /* optional */ }
+      // "Emergency STOP" engages the emergency stop -- engage only, never a
+      // toggle: pressed while already stopped, the system stays stopped.
+      // It does not hold this request open: engaging the stop denies every
+      // waiting request, this one included.
+      if (decision === 'stop') {
+        try { await Alpine.store('app').engageEmergencyStop(); } catch (e) { /* optional */ }
         return;
       }
       var path = decision === 'deny' ? '/reject' : '/approve';
       try {
         await FreecoAPI.post('/api/approvals/' + encodeURIComponent(id) + path,
-          decision === 'always' ? { remember: true } : {});
+          // 'session': allowed for this conversation only, never globally.
+          decision === 'session' ? { remember: true } : {});
         this.approvals = this.approvals.filter(function (a) {
           return (a.id || a.request_id) !== id;
         });

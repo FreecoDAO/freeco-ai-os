@@ -33,7 +33,7 @@ hidden or missing in the UI.** This audit is groundwork for upcoming UI work.
   smart model router)
 - **Backup/restore UI** — Settings → System card. (v0.7.4)
 - **Company charts** — no org-structure view. (v0.7.4)
-- **Global assistant widget** — help on every tab. (v0.7.4)
+- ~~**Global assistant widget**~~ — removed; the main agent lives in the Chat page.
 
 ## Sandboxing / root-access answer (for docs & UI security page)
 

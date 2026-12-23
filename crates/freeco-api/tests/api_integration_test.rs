@@ -82,8 +82,6 @@ async fn start_test_server_with_provider(
         budget_config: Arc::new(tokio::sync::RwLock::new(Default::default())),
         local_ai: std::sync::Arc::new(tokio::sync::RwLock::new(Default::default())),
         services: std::sync::Arc::new(tokio::sync::RwLock::new(Default::default())),
-        frozen: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        frozen_agents: std::sync::Arc::new(std::sync::Mutex::new(Default::default())),
         security: std::sync::Arc::new(freeco_api::security::SecurityService::default()),
     });
 
@@ -165,6 +163,15 @@ async fn start_test_server_with_provider(
             "/api/starnet/state",
             axum::routing::get(freeco_api::live_routes::starnet_state),
         )
+        .route(
+            "/api/permissions/grants",
+            axum::routing::get(routes::list_permission_grants)
+                .delete(routes::revoke_permission_grants),
+        )
+        .route(
+            "/api/permissions/grants/{id}",
+            axum::routing::delete(routes::revoke_permission_grant),
+        )
         // The production router runs every non-public route behind the auth
         // middleware; this test server does the same, so the Caller the
         // handlers read is the one auth would insert (here: the no-key
@@ -235,6 +242,93 @@ memory_write = ["self.*"]
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+/// "Allow for this conversation" allowances are listed with their
+/// conversation and expiry, and can be revoked one at a time, per
+/// conversation, per agent, or all at once. A bare DELETE revokes nothing.
+#[tokio::test]
+async fn test_allowances_list_and_revoke() {
+    let server = start_test_server().await;
+    let client = reqwest::Client::new();
+    let mgr = &server.state.kernel.approval_manager;
+    let one = mgr.grant_session("a1", "s1", "shell_exec", "git log", None);
+    mgr.grant_session("a1", "s2", "shell_exec", "git log", None);
+    mgr.grant_session("a2", "s3", "web_fetch", "", None);
+    mgr.grant_session("a3", "s4", "web_fetch", "", None);
+    let url = format!("{}/api/permissions/grants", server.base_url);
+
+    let body: serde_json::Value = client.get(&url).send().await.unwrap().json().await.unwrap();
+    assert_eq!(body["total"], 4);
+    let row = body["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["id"] == one.id.to_string())
+        .unwrap();
+    assert_eq!(row["session_id"], "s1");
+    assert!(row["expires_at"].is_string());
+
+    let filtered: serde_json::Value = client
+        .get(format!("{url}?session_id=s2"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(filtered["total"], 1);
+
+    // A bare DELETE is refused and revokes nothing.
+    let resp = client.delete(&url).send().await.unwrap();
+    assert_eq!(resp.status(), 400);
+    assert_eq!(mgr.list_session_grants().len(), 4);
+
+    let resp = client
+        .delete(format!("{url}/{}", one.id))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let resp = client
+        .delete(format!("{url}/{}", one.id))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 404);
+
+    // The dashboard sends `Content-Type: application/json` with no body on
+    // every DELETE; that must still work.
+    let body: serde_json::Value = client
+        .delete(format!("{url}?agent_id=a1&session_id=s2"))
+        .header("content-type", "application/json")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(body["revoked"], 1);
+    let body: serde_json::Value = client
+        .delete(format!("{url}?agent_id=a2"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(body["revoked"], 1);
+    let body: serde_json::Value = client
+        .delete(&url)
+        .json(&serde_json::json!({"all": true}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(body["revoked"], 1);
+    assert!(mgr.list_session_grants().is_empty());
+}
 
 #[tokio::test]
 async fn test_health_endpoint() {
@@ -310,8 +404,54 @@ async fn test_emergency_freeze_blocks_every_message_endpoint() {
         .unwrap();
     assert_eq!(comms.status(), 503);
 
+    // The stop is the kernel's latch, written to disk: GET reports it.
+    let state = client
+        .get(format!("{}/api/system/freeze", server.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        state.json::<serde_json::Value>().await.unwrap()["frozen"],
+        true
+    );
+    assert!(server.state.kernel.estop.is_engaged());
+    assert!(server
+        .state
+        .kernel
+        .config
+        .home_dir
+        .join("estop.json")
+        .exists());
+
+    // Pressing STOP again (the approval prompt's Pause) keeps it stopped.
+    let again = client
+        .post(format!("{}/api/system/freeze", server.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(again.status(), 200);
+    assert!(server.state.kernel.estop.is_engaged());
+
+    // Releasing without the confirmation is refused and stays stopped.
+    let unconfirmed = client
+        .delete(format!("{}/api/system/freeze", server.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unconfirmed.status(), 400);
+    assert!(server.state.kernel.estop.is_engaged());
+    let wrong = client
+        .delete(format!("{}/api/system/freeze", server.base_url))
+        .json(&serde_json::json!({"confirm": "yes"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong.status(), 400);
+    assert!(server.state.kernel.estop.is_engaged());
+
     let unfrozen = client
         .delete(format!("{}/api/system/freeze", server.base_url))
+        .json(&serde_json::json!({"confirm": "RESUME"}))
         .send()
         .await
         .unwrap();
@@ -320,6 +460,7 @@ async fn test_emergency_freeze_blocks_every_message_endpoint() {
         unfrozen.json::<serde_json::Value>().await.unwrap()["frozen"],
         false
     );
+    assert!(!server.state.kernel.estop.is_engaged());
 }
 
 #[tokio::test]
@@ -384,7 +525,7 @@ async fn test_spawn_list_kill_agent() {
     let body: serde_json::Value = resp.json().await.unwrap();
     assert_eq!(body["status"], "killed");
 
-    // --- List (only default assistant remains) ---
+    // --- List (only the main assistant remains) ---
     let resp = client
         .get(format!("{}/api/agents", server.base_url))
         .send()
@@ -393,7 +534,10 @@ async fn test_spawn_list_kill_agent() {
     assert_eq!(resp.status(), 200);
     let agents: Vec<serde_json::Value> = resp.json().await.unwrap();
     assert_eq!(agents.len(), 1);
-    assert_eq!(agents[0]["name"], "assistant");
+    assert_eq!(
+        agents[0]["name"],
+        freeco_kernel::kernel::MAIN_ASSISTANT_NAME
+    );
 }
 
 /// The Starnet view's one poll: a new agent on no team gets a desk in the
@@ -1065,8 +1209,6 @@ async fn start_test_server_with_auth(api_key: &str) -> TestServer {
         budget_config: Arc::new(tokio::sync::RwLock::new(Default::default())),
         local_ai: std::sync::Arc::new(tokio::sync::RwLock::new(Default::default())),
         services: std::sync::Arc::new(tokio::sync::RwLock::new(Default::default())),
-        frozen: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        frozen_agents: std::sync::Arc::new(std::sync::Mutex::new(Default::default())),
         security: std::sync::Arc::new(freeco_api::security::SecurityService::default()),
     });
 

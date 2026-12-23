@@ -92,6 +92,7 @@ fn failure_kind(e: &LlmError) -> &'static str {
         LlmError::MissingApiKey(_) => "has no API key",
         LlmError::AuthenticationFailed(_) => "is not signed in",
         LlmError::ModelNotFound(_) => "was not found",
+        LlmError::Halted => "was stopped by the emergency stop",
     }
 }
 
@@ -154,6 +155,8 @@ impl LlmDriver for FallbackDriver {
             };
             match driver.complete(req).await {
                 Ok(response) => return Ok(response),
+                // The emergency stop ends the whole chain: no backup is tried.
+                Err(LlmError::Halted) => return Err(LlmError::Halted),
                 Err(e @ LlmError::RateLimited { .. }) | Err(e @ LlmError::Overloaded { .. }) => {
                     warn!(
                         driver_index = i,
@@ -213,6 +216,8 @@ impl LlmDriver for FallbackDriver {
             };
             match result {
                 Ok(response) => return Ok(response),
+                // The emergency stop ends the whole chain: no backup is tried.
+                Err(LlmError::Halted) => return Err(LlmError::Halted),
                 Err(e @ LlmError::RateLimited { .. }) | Err(e @ LlmError::Overloaded { .. }) => {
                     warn!(
                         driver_index = i,

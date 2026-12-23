@@ -292,6 +292,24 @@ impl ProcessManager {
         }
     }
 
+    /// Kill every managed process, whoever owns it. Used by the emergency
+    /// stop. Returns how many were killed.
+    pub async fn kill_all(&self) -> usize {
+        let ids: Vec<ProcessId> = self.processes.iter().map(|e| e.key().clone()).collect();
+        let mut killed = 0;
+        for id in ids {
+            if let Some((_, mut proc)) = self.processes.remove(&id) {
+                if let Some(pid) = proc.child.id() {
+                    debug!(process_id = %id, pid, "Emergency stop: killing persistent process");
+                    let _ = crate::subprocess_sandbox::kill_process_tree(pid, 3000).await;
+                }
+                let _ = proc.child.kill().await;
+                killed += 1;
+            }
+        }
+        killed
+    }
+
     /// Total process count.
     pub fn count(&self) -> usize {
         self.processes.len()
@@ -372,6 +390,22 @@ mod tests {
     fn test_default_process_manager() {
         let pm = ProcessManager::default();
         assert_eq!(pm.max_per_agent, 5);
+        assert_eq!(pm.count(), 0);
+    }
+
+    #[tokio::test]
+    async fn kill_all_removes_every_agents_processes() {
+        let pm = ProcessManager::new(5);
+        let cmd = if cfg!(windows) { "cmd" } else { "cat" };
+        let args: Vec<String> = if cfg!(windows) {
+            vec!["/C".to_string(), "pause".to_string()]
+        } else {
+            vec![]
+        };
+        pm.start("agent1", cmd, &args).await.unwrap();
+        pm.start("agent2", cmd, &args).await.unwrap();
+        assert_eq!(pm.count(), 2);
+        assert_eq!(pm.kill_all().await, 2);
         assert_eq!(pm.count(), 0);
     }
 }

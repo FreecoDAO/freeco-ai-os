@@ -147,6 +147,8 @@ pub enum AgentAction {
     ChatWithAgent { id: String, name: String },
     /// User wants to kill an agent (from detail view).
     KillAgent(String),
+    /// User wants to pause an agent (from detail view). Deletes nothing.
+    PauseAgent(String),
     /// Update skills for an agent.
     UpdateSkills { id: String, skills: Vec<String> },
     /// Update MCP servers for an agent.
@@ -472,6 +474,12 @@ impl AgentSelectState {
                 // Kill this agent
                 if let Some(ref detail) = self.detail {
                     return AgentAction::KillAgent(detail.id.clone());
+                }
+            }
+            KeyCode::Char('p') => {
+                // Pause this agent: it stops and sleeps, nothing is deleted
+                if let Some(ref detail) = self.detail {
+                    return AgentAction::PauseAgent(detail.id.clone());
                 }
             }
             KeyCode::Char('s') => {
@@ -1225,7 +1233,7 @@ fn draw_detail(f: &mut Frame, area: Rect, state: &AgentSelectState) {
 
     f.render_widget(
         Paragraph::new(Line::from(vec![Span::styled(
-            "  [s] Edit skills  [m] Edit MCP  [c] Chat  [k] Kill  [Esc] Back",
+            "  [s] Edit skills  [m] Edit MCP  [c] Chat  [p] Pause  [k] Kill  [Esc] Back",
             theme::hint_style(),
         )])),
         chunks[1],

@@ -4,7 +4,9 @@ use chrono::Utc;
 use dashmap::DashMap;
 use freeco_types::approval::{
     ApprovalDecision, ApprovalPolicy, ApprovalRequest, ApprovalResponse, RiskLevel,
+    SESSION_GRANT_TTL_HOURS,
 };
+use serde::Serialize;
 use std::collections::VecDeque;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
@@ -27,6 +29,45 @@ pub struct ApprovalManager {
     policy: std::sync::RwLock<ApprovalPolicy>,
     /// Answers given to parked requests, waiting for the agent to ask again.
     late: std::sync::Mutex<Vec<LateDecision>>,
+    /// The kernel's emergency stop: while engaged every request is denied,
+    /// waits end, and nothing can be approved.
+    estop: std::sync::OnceLock<std::sync::Arc<freeco_kernel_runtime::estop::EmergencyStop>>,
+    /// The owner's "Allow for this conversation" answers. Held in memory
+    /// only, so a restart clears every one of them; each also ends at a hard
+    /// expiry, when its conversation ends, when its agent is stopped, or
+    /// when the owner revokes it. Nothing is ever allowed globally.
+    session_grants: std::sync::Mutex<Vec<SessionGrant>>,
+}
+
+/// One "Allow for this conversation" answer: this agent may run this tool
+/// (narrowed to a command prefix for shell calls; empty means the whole
+/// tool) without asking again, in this conversation only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionGrant {
+    pub id: Uuid,
+    pub agent_id: String,
+    pub session_id: String,
+    pub tool_name: String,
+    /// Command prefix for shell calls; empty for the whole tool.
+    pub command_prefix: String,
+    pub created_at: chrono::DateTime<Utc>,
+    /// Hard limit: the allowance ends here even if the conversation goes on.
+    pub expires_at: chrono::DateTime<Utc>,
+    /// Who gave the allowance, when known.
+    pub created_by: Option<String>,
+}
+
+impl SessionGrant {
+    fn is_live(&self, now: chrono::DateTime<Utc>) -> bool {
+        self.expires_at > now
+    }
+
+    fn covers(&self, agent_id: &str, session_id: &str, tool_name: &str, prefix: &str) -> bool {
+        self.agent_id == agent_id
+            && self.session_id == session_id
+            && self.tool_name == tool_name
+            && self.command_prefix == prefix
+    }
 }
 
 /// An answer to a parked request.
@@ -43,9 +84,14 @@ fn expires_at(req: &ApprovalRequest) -> chrono::DateTime<Utc> {
         .unwrap_or(chrono::DateTime::<Utc>::MAX_UTC)
 }
 
-/// Two requests ask for the same action by the same agent.
+/// Two requests ask for the same action by the same agent in the same
+/// conversation. An answer given in one conversation is never reused in
+/// another.
 fn same_action(a: &ApprovalRequest, b: &ApprovalRequest) -> bool {
-    a.agent_id == b.agent_id && a.tool_name == b.tool_name && a.action_summary == b.action_summary
+    a.agent_id == b.agent_id
+        && a.session_id == b.session_id
+        && a.tool_name == b.tool_name
+        && a.action_summary == b.action_summary
 }
 
 struct PendingRequest {
@@ -68,7 +114,22 @@ impl ApprovalManager {
             recent: std::sync::Mutex::new(VecDeque::new()),
             policy: std::sync::RwLock::new(policy),
             late: std::sync::Mutex::new(Vec::new()),
+            estop: std::sync::OnceLock::new(),
+            session_grants: std::sync::Mutex::new(Vec::new()),
         }
+    }
+
+    /// Tie the manager to the kernel's emergency stop. The first call wins.
+    pub fn set_emergency_stop(
+        &self,
+        latch: std::sync::Arc<freeco_kernel_runtime::estop::EmergencyStop>,
+    ) {
+        let _ = self.estop.set(latch);
+    }
+
+    /// Whether the emergency stop is engaged.
+    fn halted(&self) -> bool {
+        self.estop.get().is_some_and(|l| l.is_engaged())
     }
 
     /// Check if a tool requires approval based on current policy.
@@ -79,6 +140,11 @@ impl ApprovalManager {
 
     /// Submit an approval request. Returns a future that resolves when approved/denied/timed out.
     pub async fn request_approval(&self, req: ApprovalRequest) -> ApprovalDecision {
+        // Emergency stop: nothing is asked, nothing is approved.
+        if self.halted() {
+            warn!(agent_id = %req.agent_id, tool = %req.tool_name, "Approval denied: emergency stop engaged");
+            return ApprovalDecision::Denied;
+        }
         self.prune_parked();
 
         // The owner already answered this while the turn was parked.
@@ -146,8 +212,35 @@ impl ApprovalManager {
 
         info!(request_id = %id, "Approval request submitted, waiting for resolution");
 
-        match tokio::time::timeout(timeout, rx).await {
+        // The wait also ends when the emergency stop is engaged.
+        let token = self.estop.get().map(|l| l.token());
+        let halted = async {
+            match &token {
+                Some(t) => t.cancelled().await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        let waited = tokio::select! {
+            biased;
+            _ = halted => None,
+            r = tokio::time::timeout(timeout, rx) => Some(r),
+        };
+        let Some(waited) = waited else {
+            let request = self
+                .pending
+                .remove(&id)
+                .map(|(_, pending)| pending.request)
+                .unwrap_or(req_for_timeout);
+            self.push_recent(request, ApprovalDecision::Denied, None, Utc::now());
+            warn!(request_id = %id, "Approval request denied: emergency stop engaged");
+            return ApprovalDecision::Denied;
+        };
+        match waited {
             Ok(Ok(decision)) => {
+                // An approval that raced the stop does not count.
+                if self.halted() {
+                    return ApprovalDecision::Denied;
+                }
                 debug!(request_id = %id, ?decision, "Approval resolved");
                 decision
             }
@@ -171,6 +264,12 @@ impl ApprovalManager {
         decision: ApprovalDecision,
         decided_by: Option<String>,
     ) -> Result<ApprovalResponse, String> {
+        if decision == ApprovalDecision::Approved && self.halted() {
+            return Err(
+                "The emergency stop is engaged: nothing can be approved until the system is resumed."
+                    .to_string(),
+            );
+        }
         match self.pending.remove(&request_id) {
             Some((_, pending)) => {
                 let response = ApprovalResponse {
@@ -241,6 +340,123 @@ impl ApprovalManager {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    // -----------------------------------------------------------------------
+    // "Allow for this conversation" allowances
+    // -----------------------------------------------------------------------
+
+    fn grants_lock(&self) -> std::sync::MutexGuard<'_, Vec<SessionGrant>> {
+        self.session_grants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Allow this agent to use this tool and prefix without asking again in
+    /// this conversation, until the hard expiry. Allowing the same thing
+    /// again returns the allowance that already exists, with its original
+    /// expiry: a repeat click never extends it.
+    pub fn grant_session(
+        &self,
+        agent_id: &str,
+        session_id: &str,
+        tool_name: &str,
+        command_prefix: &str,
+        created_by: Option<String>,
+    ) -> SessionGrant {
+        let now = Utc::now();
+        let mut grants = self.grants_lock();
+        grants.retain(|g| g.is_live(now));
+        if let Some(existing) = grants
+            .iter()
+            .find(|g| g.covers(agent_id, session_id, tool_name, command_prefix))
+        {
+            return existing.clone();
+        }
+        let grant = SessionGrant {
+            id: Uuid::new_v4(),
+            agent_id: agent_id.to_string(),
+            session_id: session_id.to_string(),
+            tool_name: tool_name.to_string(),
+            command_prefix: command_prefix.to_string(),
+            created_at: now,
+            expires_at: now + chrono::Duration::hours(SESSION_GRANT_TTL_HOURS),
+            created_by,
+        };
+        grants.push(grant.clone());
+        info!(
+            agent_id,
+            session_id,
+            tool = tool_name,
+            prefix = command_prefix,
+            "Allowed for this conversation"
+        );
+        grant
+    }
+
+    /// Whether a live allowance covers this agent, conversation, tool and
+    /// exact prefix. Always `false` while the emergency stop is engaged.
+    pub fn has_session_grant(
+        &self,
+        agent_id: &str,
+        session_id: &str,
+        tool_name: &str,
+        command_prefix: &str,
+    ) -> bool {
+        if self.halted() {
+            return false;
+        }
+        let now = Utc::now();
+        self.grants_lock()
+            .iter()
+            .any(|g| g.is_live(now) && g.covers(agent_id, session_id, tool_name, command_prefix))
+    }
+
+    /// Every live allowance, newest first.
+    pub fn list_session_grants(&self) -> Vec<SessionGrant> {
+        let now = Utc::now();
+        let mut grants = self.grants_lock();
+        grants.retain(|g| g.is_live(now));
+        let mut out = grants.clone();
+        out.sort_by_key(|g| std::cmp::Reverse(g.created_at));
+        out
+    }
+
+    /// Revoke one allowance. Returns it, or `None` when there was none.
+    pub fn revoke_grant(&self, id: Uuid) -> Option<SessionGrant> {
+        let mut grants = self.grants_lock();
+        let idx = grants.iter().position(|g| g.id == id)?;
+        Some(grants.remove(idx))
+    }
+
+    /// Revoke every allowance matching both filters (`None` matches any).
+    /// Returns what was revoked.
+    pub fn revoke_matching(
+        &self,
+        agent_id: Option<&str>,
+        session_id: Option<&str>,
+    ) -> Vec<SessionGrant> {
+        let mut grants = self.grants_lock();
+        let (gone, kept): (Vec<_>, Vec<_>) = grants.drain(..).partition(|g| {
+            agent_id.is_none_or(|a| g.agent_id == a) && session_id.is_none_or(|s| g.session_id == s)
+        });
+        *grants = kept;
+        gone
+    }
+
+    /// Revoke every allowance given in this conversation.
+    pub fn revoke_session(&self, session_id: &str) -> Vec<SessionGrant> {
+        self.revoke_matching(None, Some(session_id))
+    }
+
+    /// Revoke every allowance held by this agent, in any conversation.
+    pub fn revoke_agent(&self, agent_id: &str) -> Vec<SessionGrant> {
+        self.revoke_matching(Some(agent_id), None)
+    }
+
+    /// Revoke every allowance.
+    pub fn revoke_all(&self) -> Vec<SessionGrant> {
+        self.revoke_matching(None, None)
     }
 
     /// Classify the risk level of a tool invocation.
@@ -331,6 +547,7 @@ mod tests {
             requested_at: Utc::now(),
             timeout_secs,
             remember_prefix: None,
+            session_id: None,
         }
     }
 
@@ -714,5 +931,149 @@ mod tests {
         assert!(mgr.list_pending().is_empty());
         let recent = mgr.list_recent(1);
         assert_eq!(recent[0].decision, ApprovalDecision::TimedOut);
+    }
+
+    // -----------------------------------------------------------------------
+    // emergency stop
+    // -----------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn emergency_stop_denies_new_requests() {
+        let mgr = default_manager();
+        let latch = Arc::new(freeco_kernel_runtime::estop::EmergencyStop::in_memory());
+        mgr.set_emergency_stop(Arc::clone(&latch));
+        latch.engage("test", "stop").unwrap();
+        let decision = mgr
+            .request_approval(make_request("agent-1", "shell_exec", 60))
+            .await;
+        assert_eq!(decision, ApprovalDecision::Denied);
+        assert!(mgr.list_pending().is_empty());
+    }
+
+    #[tokio::test]
+    async fn emergency_stop_ends_a_waiting_request_and_blocks_approval() {
+        let mgr = Arc::new(default_manager());
+        let latch = Arc::new(freeco_kernel_runtime::estop::EmergencyStop::in_memory());
+        mgr.set_emergency_stop(Arc::clone(&latch));
+        let req = make_request("agent-1", "shell_exec", 60);
+        let id = req.id;
+        let m2 = Arc::clone(&mgr);
+        let waiter = tokio::spawn(async move { m2.request_approval(req).await });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        latch.engage("test", "stop").unwrap();
+        // Approving while stopped is refused: the tool does not run.
+        assert!(mgr.resolve(id, ApprovalDecision::Approved, None).is_err());
+        let decision = tokio::time::timeout(std::time::Duration::from_secs(1), waiter)
+            .await
+            .expect("the wait ends within a second")
+            .unwrap();
+        assert_eq!(decision, ApprovalDecision::Denied);
+    }
+
+    // -----------------------------------------------------------------------
+    // "Allow for this conversation" allowances
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn an_allowance_covers_its_agent_session_tool_and_prefix_only() {
+        let mgr = default_manager();
+        mgr.grant_session("agent-1", "s1", "shell_exec", "git log", Some("api".into()));
+        assert!(mgr.has_session_grant("agent-1", "s1", "shell_exec", "git log"));
+        assert!(!mgr.has_session_grant("agent-1", "s2", "shell_exec", "git log"));
+        assert!(!mgr.has_session_grant("agent-2", "s1", "shell_exec", "git log"));
+        assert!(!mgr.has_session_grant("agent-1", "s1", "shell_exec", "git push"));
+        assert!(!mgr.has_session_grant("agent-1", "s1", "file_write", "git log"));
+    }
+
+    #[test]
+    fn an_allowance_has_a_hard_expiry_that_a_repeat_does_not_extend() {
+        let mgr = default_manager();
+        let g = mgr.grant_session("agent-1", "s1", "shell_exec", "git log", None);
+        let hours = (g.expires_at - g.created_at).num_hours();
+        assert_eq!(hours, SESSION_GRANT_TTL_HOURS);
+        let again = mgr.grant_session("agent-1", "s1", "shell_exec", "git log", None);
+        assert_eq!(again, g, "a repeat returns the same allowance");
+        assert_eq!(mgr.list_session_grants().len(), 1);
+
+        // Past its expiry it no longer counts and is no longer listed.
+        mgr.grants_lock()[0].expires_at = Utc::now() - chrono::Duration::seconds(1);
+        assert!(!mgr.has_session_grant("agent-1", "s1", "shell_exec", "git log"));
+        assert!(mgr.list_session_grants().is_empty());
+    }
+
+    #[test]
+    fn allowances_can_be_revoked_one_by_session_by_agent_or_all() {
+        let mgr = default_manager();
+        let one = mgr.grant_session("a1", "s1", "shell_exec", "git log", None);
+        mgr.grant_session("a1", "s1", "web_fetch", "", None);
+        mgr.grant_session("a1", "s2", "shell_exec", "git log", None);
+        mgr.grant_session("a2", "s3", "shell_exec", "git log", None);
+        mgr.grant_session("a3", "s4", "shell_exec", "git log", None);
+
+        assert_eq!(mgr.revoke_grant(one.id), Some(one.clone()));
+        assert_eq!(mgr.revoke_grant(one.id), None, "already gone");
+        assert!(!mgr.has_session_grant("a1", "s1", "shell_exec", "git log"));
+
+        assert_eq!(mgr.revoke_session("s1").len(), 1);
+        assert_eq!(mgr.revoke_agent("a1").len(), 1);
+        assert_eq!(mgr.revoke_matching(Some("a2"), Some("other")).len(), 0);
+        assert_eq!(mgr.revoke_matching(Some("a2"), Some("s3")).len(), 1);
+        assert_eq!(mgr.list_session_grants().len(), 1);
+        assert_eq!(mgr.revoke_all().len(), 1);
+        assert!(mgr.list_session_grants().is_empty());
+    }
+
+    /// Allowances are never written anywhere: a new manager (a restart)
+    /// starts with none.
+    #[test]
+    fn a_restart_starts_with_no_allowances() {
+        let mgr = default_manager();
+        mgr.grant_session("agent-1", "s1", "shell_exec", "git log", None);
+        drop(mgr);
+        let restarted = default_manager();
+        assert!(restarted.list_session_grants().is_empty());
+        assert!(!restarted.has_session_grant("agent-1", "s1", "shell_exec", "git log"));
+    }
+
+    #[test]
+    fn the_emergency_stop_suspends_allowances() {
+        let mgr = default_manager();
+        let latch = Arc::new(freeco_kernel_runtime::estop::EmergencyStop::in_memory());
+        mgr.set_emergency_stop(Arc::clone(&latch));
+        mgr.grant_session("agent-1", "s1", "shell_exec", "git log", None);
+        latch.engage("test", "stop").unwrap();
+        assert!(!mgr.has_session_grant("agent-1", "s1", "shell_exec", "git log"));
+    }
+
+    /// An answer given to a parked request in one conversation is not used
+    /// by the same agent asking the same thing in another conversation.
+    #[tokio::test]
+    async fn a_late_answer_stays_in_its_own_conversation() {
+        let mgr = default_manager();
+        let mut req = make_request("agent-1", "shell_exec", 300);
+        req.session_id = Some("s1".into());
+        park(&mgr, req).await;
+        let pending = mgr.list_pending();
+        mgr.resolve(pending[0].id, ApprovalDecision::Approved, None)
+            .unwrap();
+
+        let mut other = make_request("agent-1", "shell_exec", 300);
+        other.session_id = Some("s2".into());
+        park(&mgr, other).await;
+        assert_eq!(
+            mgr.list_pending().len(),
+            1,
+            "the other conversation is asked itself"
+        );
+
+        let mut same = make_request("agent-1", "shell_exec", 300);
+        same.session_id = Some("s1".into());
+        let again = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            mgr.request_approval(same),
+        )
+        .await
+        .expect("no new wait");
+        assert_eq!(again, ApprovalDecision::Approved);
     }
 }

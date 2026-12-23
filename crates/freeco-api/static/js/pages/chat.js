@@ -844,7 +844,9 @@ function chatPage() {
         case '/stop':
           if (self.currentAgent) {
             FreecoAPI.post('/api/agents/' + self.currentAgent.id + '/stop', {}).then(function(res) {
-              self.messages.push({ id: ++msgId, role: 'system', text: res.message || 'Run cancelled', meta: '', tools: [] });
+              if (!self._showPausedAfterStop(res)) {
+                self.messages.push({ id: ++msgId, role: 'system', text: res.message || 'Run cancelled', meta: '', tools: [] });
+              }
               self.sending = false;
               self._processQueue();
               self.scrollToBottom();
@@ -2272,11 +2274,28 @@ function chatPage() {
       if (!this.currentAgent) return;
       var self = this;
       FreecoAPI.post('/api/agents/' + this.currentAgent.id + '/stop', {}).then(function(res) {
-        self.messages.push({ id: ++msgId, role: 'system', text: res.message || 'Run cancelled', meta: '', tools: [], ts: Date.now() });
+        if (!self._showPausedAfterStop(res)) {
+          self.messages.push({ id: ++msgId, role: 'system', text: res.message || 'Run cancelled', meta: '', tools: [], ts: Date.now() });
+        }
         self.sending = false;
         self.scrollToBottom();
         self.$nextTick(function() { self._processQueue(); });
       }).catch(function(e) { FreecoToast.error('Stop failed: ' + e.message); });
+    },
+
+    // Stop pauses the agent. Show that plainly: the agent is marked paused
+    // (which brings up the Resume button in the header) and the chat says
+    // how to continue. Returns false when the answer was not a pause.
+    _showPausedAfterStop: function(res) {
+      if (!res || !res.paused || !this.currentAgent) return false;
+      var agent = this.currentAgent;
+      agent.state = 'Suspended';
+      var how = res.hand_paused
+        ? 'Resume it from Hands when you want it back.'
+        : 'Send a message to wake it, or press Resume.';
+      this.messages.push({ id: ++msgId, role: 'system', text: 'Stopped. ' + agent.name + ' is paused; nothing was deleted. ' + how, meta: '', tools: [], ts: Date.now() });
+      try { Alpine.store('app').refreshAgents(); } catch (e) { /* store not ready */ }
+      return true;
     },
 
     // Stop sign, not a kill: the running turn stops and the agent is paused.
@@ -2308,6 +2327,8 @@ function chatPage() {
       try {
         await FreecoAPI.post('/api/agents/' + agent.id + '/resume', {});
         agent.state = 'Running';
+        this.messages.push({ id: ++msgId, role: 'system', text: agent.name + ' is running again.', meta: '', tools: [], ts: Date.now() });
+        this.scrollToBottom();
         FreecoToast.success(agent.name + ' resumed');
         Alpine.store('app').refreshAgents();
       } catch (e) {

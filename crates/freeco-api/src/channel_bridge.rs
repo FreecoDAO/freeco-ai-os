@@ -744,6 +744,72 @@ impl ChannelBridgeHandle for KernelBridgeAdapter {
         }
     }
 
+    async fn list_allowances_text(&self) -> String {
+        let grants = self.kernel.list_allowances();
+        if grants.is_empty() {
+            return "Nothing is allowed for any conversation. Every gated action asks first."
+                .to_string();
+        }
+        let agents = self.kernel.registry.list();
+        let mut msg = format!("Allowed for a conversation ({}):\n", grants.len());
+        for g in &grants {
+            let id_str = g.id.to_string();
+            let agent = agents
+                .iter()
+                .find(|a| a.id.to_string() == g.agent_id)
+                .map(|a| a.name.clone())
+                .unwrap_or_else(|| g.agent_id.clone());
+            let what = if g.command_prefix.is_empty() {
+                g.tool_name.clone()
+            } else {
+                format!("{} '{}'", g.tool_name, g.command_prefix)
+            };
+            msg.push_str(&format!(
+                "  [{}] {} - {} - conversation {} - until {}\n",
+                safe_truncate_str(&id_str, 8),
+                agent,
+                what,
+                safe_truncate_str(&g.session_id, 8),
+                g.expires_at.format("%Y-%m-%d %H:%M UTC"),
+            ));
+        }
+        msg.push_str("\nUse /revoke <id> or /revoke all");
+        msg
+    }
+
+    async fn revoke_allowance_text(&self, id_prefix_or_all: &str) -> String {
+        let arg = id_prefix_or_all.trim();
+        if arg.eq_ignore_ascii_case("all") {
+            let n = self.kernel.revoke_allowances(None, None, "channel").len();
+            return format!("Revoked {n} allowance(s). Every gated action asks first again.");
+        }
+        if arg.is_empty() {
+            return "Usage: /revoke <id-prefix> or /revoke all".to_string();
+        }
+        let matched: Vec<_> = self
+            .kernel
+            .list_allowances()
+            .into_iter()
+            .filter(|g| g.id.to_string().starts_with(arg))
+            .collect();
+        match matched.as_slice() {
+            [] => format!("No allowance matching '{arg}'."),
+            [g] => match self.kernel.revoke_allowance(g.id, "channel") {
+                Some(g) => {
+                    let id_str = g.id.to_string();
+                    format!(
+                        "Revoked [{}] {} for {}. It asks first again.",
+                        safe_truncate_str(&id_str, 8),
+                        g.tool_name,
+                        g.agent_id
+                    )
+                }
+                None => format!("No allowance matching '{arg}'."),
+            },
+            many => format!("{} allowances match '{arg}'. Be more specific.", many.len()),
+        }
+    }
+
     async fn reset_session(&self, agent_id: AgentId) -> Result<String, String> {
         // A new conversation, not a deleted one: `/new` on Telegram or
         // WhatsApp used to wipe the conversation the dashboard was showing.

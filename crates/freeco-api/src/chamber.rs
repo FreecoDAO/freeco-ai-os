@@ -444,7 +444,7 @@ pub async fn reply(
             "Reply too long (max 64KB)",
         ));
     }
-    if state.frozen.load(std::sync::atomic::Ordering::Relaxed) {
+    if state.kernel.estop.is_engaged() {
         return Err(fail(
             StatusCode::SERVICE_UNAVAILABLE,
             "System is frozen. Unfreeze from the dashboard to resume.",

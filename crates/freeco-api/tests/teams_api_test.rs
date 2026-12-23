@@ -87,8 +87,6 @@ fn harness() -> Harness {
         budget_config: Arc::new(tokio::sync::RwLock::new(Default::default())),
         local_ai: Arc::new(tokio::sync::RwLock::new(Default::default())),
         services: Arc::new(tokio::sync::RwLock::new(Default::default())),
-        frozen: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        frozen_agents: Arc::new(std::sync::Mutex::new(Default::default())),
         security: Arc::new(freeco_api::security::SecurityService::default()),
     });
 

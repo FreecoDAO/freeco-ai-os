@@ -79,6 +79,11 @@ pub enum FreecoError {
     #[error("Shutdown in progress")]
     ShuttingDown,
 
+    /// The owner's emergency stop is engaged: nothing runs until it is
+    /// released.
+    #[error("Emergency stop is engaged. Nothing runs until the owner resumes the system.")]
+    Halted,
+
     /// An I/O error occurred.
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
